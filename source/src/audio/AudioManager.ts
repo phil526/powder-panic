@@ -75,7 +75,11 @@ export class AudioManager {
         this.bassFilter = this.ctx.createBiquadFilter();
         this.bassFilter.type = 'lowpass'; this.bassFilter.frequency.value = 520; this.bassFilter.Q.value = 4;
         this.bassFilter.connect(this.music);
-        this.music.connect(this.master);
+        // the music goes through a low-pass that closes as the avalanche closes in (0.2.0): its roar drowns it
+        this.muffle = this.ctx.createBiquadFilter();
+        this.muffle.type = 'lowpass'; this.muffle.frequency.value = 18000; this.muffle.Q.value = 0.7;
+        this.muffle.connect(this.master);
+        this.music.connect(this.muffle);
         this.noise = this.makeNoise();
         this.startLoops();
         this.decodeTrack();
@@ -138,7 +142,7 @@ export class AudioManager {
     if (!this.trackGain) {
       this.trackGain = ctx.createGain();
       this.trackGain.gain.value = 0;
-      this.trackGain.connect(this.master);
+      this.trackGain.connect(this.muffle ?? this.master);
     }
     const on = this.musicOn && this.enabled;
     const level = (active ? TRACK_RUN : TRACK_IDLE) * (this.musicQuiet ? TRACK_QUIET : 1);
@@ -208,6 +212,10 @@ export class AudioManager {
     src2.connect(this.skidFilter); this.skidFilter.connect(this.skidGain); this.skidGain.connect(this.master!);
   }
 
+  private muffle: BiquadFilterNode | null = null;
+  private nextBeat = 0;
+  /** Heartbeats played (for tests). */
+  heartbeats = 0;
   private rumble: GainNode | null = null;
   private rumbleFilter: BiquadFilterNode | null = null;
   private chimeBufs: { tick: AudioBuffer; chime: AudioBuffer } | null = null;
@@ -238,9 +246,39 @@ export class AudioManager {
     this.rumbleLevel = this.enabled ? amount : 0;
     if (!this.ctx || !this.rumble || !this.rumbleFilter) return;
     const t = this.ctx.currentTime;
-    this.rumble.gain.setTargetAtTime(this.enabled ? 0.04 + amount * amount * 0.9 : 0, t, 0.15);
-    this.rumbleFilter.frequency.setTargetAtTime(110 + amount * 260, t, 0.2);
+    this.rumble.gain.setTargetAtTime(this.enabled ? 0.04 + amount * amount * 1.1 : 0, t, 0.15);
+    this.rumbleFilter.frequency.setTargetAtTime(110 + amount * 300, t, 0.2);
+    // the music sinks under the roar
+    if (this.muffle) this.muffle.frequency.setTargetAtTime(amount > 0.35 ? 18000 * Math.pow(0.04, (amount - 0.35) / 0.65) : 18000, t, 0.25);
+    // and a heartbeat when it is right behind her, quicker the closer it gets
+    if (amount > 0.62 && this.enabled && this.ctx.state === 'running') {
+      if (this.nextBeat < t - 1) this.nextBeat = t + 0.05;
+      if (t >= this.nextBeat - 0.05) {
+        const at = Math.max(0, this.nextBeat - t);
+        this.thump(at, 0.5); this.thump(at + 0.2, 0.32);
+        this.heartbeats++;
+        this.nextBeat += 0.95 - (amount - 0.62) * 1.3;
+      }
+    } else this.nextBeat = 0;
   }
+
+  private thump(when: number, vol: number): void {
+    const ctx = this.ctx; if (!ctx || !this.master) return;
+    const t = ctx.currentTime + when;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(68, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.16);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+    o.connect(g); g.connect(this.master); o.start(t); o.stop(t + 0.22);
+  }
+
+  /** The snow cracking across the run ahead. */
+  crack(): void { this.hiss(0.08, 0.22, 3200, 1.2, 0, 0, 'highpass'); this.tone(1800, 0.05, 'square', 0.04, 0.02, 600); this.hiss(0.25, 0.12, 900, 0.8, 0.06); }
+  /** A slab of the bank breaking away. */
+  slab(): void { this.hiss(0.7, 0.22, 400, 0.7, 0.05, 120, 'lowpass'); this.tone(90, 0.4, 'sine', 0.2, 0.05, 50); }
+  /** A side slide pouring off the bank up ahead. */
+  slide(): void { this.hiss(1.6, 0.3, 500, 0.6, 0, 160, 'lowpass'); this.hiss(1.2, 0.12, 1800, 0.5, 0.2, 700); }
+  /** A big piece of debris thumping down past her. */
+  debris(): void { this.tone(80, 0.22, 'sine', 0.12, 0, 45); this.hiss(0.2, 0.08, 700, 0.8); }
 
   /** The level of the skid just set (for tests; nothing here can be heard by a test). */
   skidLevel = 0;

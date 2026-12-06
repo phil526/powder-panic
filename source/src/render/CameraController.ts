@@ -12,6 +12,7 @@ import type { World } from '../world/World';
 const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
 const chasePos = new THREE.Vector3(), chaseLook = new THREE.Vector3();
 const menuPos = new THREE.Vector3(), menuLook = new THREE.Vector3();
+const backPos = new THREE.Vector3(), backLook = new THREE.Vector3();
 
 export class CameraController {
   private camX = 0;
@@ -24,6 +25,10 @@ export class CameraController {
   private glanceT = 0;         // seconds left of a look to one side
   private glanceDir = 0;
   private glanceAmt = 0;
+  private backT = 0;           // seconds into a look back at the avalanche (0.2.0)
+  private backLen = 0;
+  /** 0..1: how far the camera is swung round to look back up the mountain (the game slows time by it). */
+  lookBackAmount = 0;
   menuMode = true;
   /** The title screen's framing (metres in front of her, camera height, how high up the slope it looks). */
   menuNear = 7.5; menuHeight = 1.0; menuLookUp = 3.2;
@@ -33,7 +38,10 @@ export class CameraController {
 
   constructor(private camera: THREE.PerspectiveCamera) {}
 
-  snap(): void { this.camX = 0; this.lookX = 0; this.camY = 0; this.shake = 0; this.glanceT = 0; this.glanceAmt = 0; }
+  /** Swing round for a moment to look back up the mountain at the avalanche breaking behind her (a surge). */
+  lookBack(seconds: number): void { if (this.backT <= 0 || this.backT > this.backLen) { this.backT = 0.0001; this.backLen = seconds; } }
+
+  snap(): void { this.backT = 0; this.lookBackAmount = 0; this.camX = 0; this.lookX = 0; this.camY = 0; this.shake = 0; this.glanceT = 0; this.glanceAmt = 0; }
 
   /** A small, short jolt (knocks and hard landings). Deliberately subtle. */
   jolt(amount: number): void { this.shake = Math.min(0.5, this.shake + amount); }
@@ -72,6 +80,28 @@ export class CameraController {
     const m = this.menuBlend * this.menuBlend * (3 - 2 * this.menuBlend);
     this.camera.position.lerpVectors(chasePos, menuPos, m);
     this.look.lerpVectors(chaseLook, menuLook, m);
+
+    // ---- a look back (0.2.0): swing out to the side and round in front of her, low, looking back up past her at
+    // the wave breaking over the slope, then back again. In and out take 0.45 s each.
+    let lb = 0;
+    if (this.backT > 0 && !this.menuMode && p.alive) {
+      this.backT += dt;
+      const t = this.backT, L = this.backLen;
+      lb = t < 0.45 ? t / 0.45 : t > L - 0.45 ? Math.max(0, (L - t) / 0.45) : 1;
+      if (t >= L) { this.backT = 0; lb = 0; }
+      lb = lb * lb * (3 - 2 * lb);
+    } else this.backT = 0;
+    this.lookBackAmount = lb;
+    if (lb > 0) {
+      world.path.pose(p.s + 6.5, p.x + 2.6, 1.7 + p.y * 0.5, pose);
+      backPos.set(pose.x, pose.y, pose.z);
+      world.path.pose(p.s - 14, p.x - 0.6, 3.4, pose);
+      backLook.set(pose.x, pose.y, pose.z);
+      this.camera.position.lerp(backPos, lb);
+      this.look.lerp(backLook, lb);
+      // swing round the side, not through her
+      this.camera.position.y += Math.sin(lb * Math.PI) * 1.4;
+    }
     if (m > 0.02 && m < 0.98) this.camera.position.y += Math.sin(m * Math.PI) * 1.2;   // arc over the rider while moving between views
 
     if (this.shake > 0.001) {

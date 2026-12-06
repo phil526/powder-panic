@@ -215,6 +215,24 @@ export class InputManager {
     return any;
   }
 
+  /** Shake the controller (0.2.0, the chase): `strong` and `weak` 0..1 for the two motors. Off in Settings. */
+  vibrate = true;
+  private rumbleUntil = 0;
+  rumble(strong: number, weak: number, ms: number): void {
+    if (!this.vibrate) return;
+    const now = performance.now();
+    // a long shake already running is not cut short by a small one
+    if (now < this.rumbleUntil && ms < this.rumbleUntil - now && strong < 0.5) return;
+    const pad = this.firstPad() as (Gamepad & { vibrationActuator?: { playEffect?: (t: string, p: object) => Promise<unknown> } }) | null;
+    const act = pad?.vibrationActuator;
+    if (act?.playEffect) {
+      try {
+        void act.playEffect('dual-rumble', { startDelay: 0, duration: ms, strongMagnitude: Math.min(1, strong), weakMagnitude: Math.min(1, weak) })?.catch?.(() => { /* not allowed */ });
+        this.rumbleUntil = now + ms;
+      } catch { /* not supported */ }
+    }
+  }
+
   /** Read the controller. `now` is the frame's time in milliseconds. */
   pollPad(now: number): void {
     const dt = Math.min(0.1, Math.max(0, (now - this.padTime) / 1000));

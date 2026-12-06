@@ -31,12 +31,12 @@ export interface Row {
 }
 
 // Pattern symbols per lane: . clear, L low (hop), G ground hazard (hop), H high (duck), F full block (steer
-// round), R ramp.
+// round), R ramp, S a side slide pouring in from a gully (outer lanes only).
 const PATTERNS: string[][] = [
   ['L..', '.L.', '..L', 'G..', '.G.', '..G', 'F..', '..F', '.F.'],
-  ['FF.', '.FF', 'F.F', 'LF.', '.FL', 'FL.', 'H..', '.H.', '..H', 'LL.', '.LL', 'R..', '..R', '.R.', 'GF.', '.FG'],
-  ['LLL', 'HHH', 'FLF', 'FHF', 'LFL', 'HFH', 'FFL', 'LFF', 'FFH', 'HFF', 'GGG', 'R.F', 'F.R', 'GLG'],
-  ['LHF', 'FHL', 'HLF', 'FLH', 'LFH', 'HFL', 'GHG', 'HGH', 'LHL', 'HLH', 'FGF', 'RF.', '.FR', 'FF.', '.FF'],
+  ['FF.', '.FF', 'F.F', 'LF.', '.FL', 'FL.', 'H..', '.H.', '..H', 'LL.', '.LL', 'R..', '..R', '.R.', 'GF.', '.FG', 'S..', '..S'],
+  ['LLL', 'HHH', 'FLF', 'FHF', 'LFL', 'HFH', 'FFL', 'LFF', 'FFH', 'HFF', 'GGG', 'R.F', 'F.R', 'GLG', 'S.L', 'L.S', 'SL.', '.LS'],
+  ['LHF', 'FHL', 'HLF', 'FLH', 'LFH', 'HFL', 'GHG', 'HGH', 'LHL', 'HLH', 'FGF', 'RF.', '.FR', 'FF.', '.FF', 'SH.', '.HS', 'S.F', 'F.S'],
 ];
 
 export class ObstacleManager {
@@ -109,6 +109,8 @@ export class ObstacleManager {
     const pool = ZONE_POOLS[zone];
 
     const pattern = this.pickPattern(tier).split('');
+    // side slides are an event, not the furniture: most patterns that could have one get a solid block instead
+    if (pattern.includes('S') && rng.chance(0.65)) for (let i = 0; i < 3; i++) if (pattern[i] === 'S') pattern[i] = 'F';
     // a ramp row always keeps a plain clear lane as well
     if (pattern.includes('R') && !pattern.includes('.')) {
       for (let i = 0; i < 3; i++) if (pattern[i] !== 'R') { pattern[i] = '.'; break; }
@@ -123,11 +125,12 @@ export class ObstacleManager {
       else if (sym === 'G') id = rng.pick(pool.ground);
       else if (sym === 'H') id = pool.high;
       else if (sym === 'R') id = 'kicker';
+      else if (sym === 'S') id = 'slide';
       else id = rng.pick(pool.full);
       const ob = this.place(id, s, lane);
       row.cells[lane] = ob;
       row.end = Math.max(row.end, ob.sEnd);
-      if (sym === 'F') row.safe[lane] = false;
+      if (sym === 'F' || sym === 'S') row.safe[lane] = false;
       if (sym === 'R' && rng.chance(0.6)) {
         const behind = this.place(rng.pick(AFTER_RAMP_IDS), ob.sEnd + 3.4, lane);
         row.end = Math.max(row.end, behind.sEnd);

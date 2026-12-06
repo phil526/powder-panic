@@ -1,6 +1,6 @@
 // Central tuning values. Everything gameplay-related that is likely to be adjusted during play-testing lives here.
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 export const GAME_NAME = 'Powder Panic';
 
 export const CFG = {

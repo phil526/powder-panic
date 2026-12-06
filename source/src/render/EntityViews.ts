@@ -57,8 +57,16 @@ export class EntityViews {
   private tokenMats = new Map<PowerUpId, THREE.SpriteMaterial>();
   private generation = -1;
   shadows = true;
+  /** The avalanche has just swallowed this obstacle (0.2.0): the game flings a piece of it down the bank. */
+  onSwallow: ((ob: Obstacle) => void) | null = null;
+  private slideMat: THREE.MeshBasicMaterial;
 
   constructor(private mats: Materials, private assets: Assets) {
+    // a side slide is drawn with the avalanche's own painting, pouring in off the bank
+    const at = new THREE.Texture();
+    if (assets.art.avalanche) { at.image = assets.art.avalanche; at.needsUpdate = true; }
+    at.colorSpace = THREE.SRGBColorSpace;
+    this.slideMat = new THREE.MeshBasicMaterial({ map: at, transparent: true, alphaTest: 0.05, depthWrite: false, side: THREE.DoubleSide, color: assets.art.avalanche ? 0xffffff : 0xeef4ff });
     const coinGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.09, 20);
     coinGeo.rotateX(Math.PI / 2);
     const tex = coinTexture();
@@ -79,9 +87,10 @@ export class EntityViews {
     const pool = this.pools.get(id);
     const reuse = pool?.pop();
     if (reuse) { reuse.visible = true; return reuse; }
-    const geo = this.assets.part(MODEL[id]);
+    const geo = id === 'slide' ? null : this.assets.part(MODEL[id]);
     let obj: THREE.Object3D;
-    if (geo) obj = new THREE.Mesh(geo, this.mats.prop);
+    if (id === 'slide') obj = this.makeSlide();
+    else if (geo) obj = new THREE.Mesh(geo, this.mats.prop);
     else {
       // no model: a plain block the size of the collision box
       const d = { width: 2.4, height: 1 };
@@ -92,6 +101,20 @@ export class EntityViews {
     (obj as THREE.Mesh).receiveShadow = true;
     this.group.add(obj);
     return obj;
+  }
+
+  /** A side slide: billows of the painted avalanche over a heap of fresh snow, pouring in from the bank. */
+  private makeSlide(): THREE.Object3D {
+    const g = new THREE.Group();
+    const heap = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2).scale(1.7, 1.3, 4.2), new THREE.MeshLambertMaterial({ color: 0xeef3ff }));
+    heap.receiveShadow = true;
+    g.add(heap);
+    for (let i = 0; i < 3; i++) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), this.slideMat);
+      m.name = 'puff' + i; m.renderOrder = 3;
+      g.add(m);
+    }
+    return g;
   }
 
   private give(obj: THREE.Object3D): void {
@@ -124,7 +147,7 @@ export class EntityViews {
     for (const ob of world.obstacles.active) {
       seen.add(ob.id);
       let view = this.obstacleViews.get(ob.id);
-      if (!view) { view = this.take(ob.def.id); this.obstacleViews.set(ob.id, view); view.userData.knock = 0; }
+      if (!view) { view = this.take(ob.def.id); this.obstacleViews.set(ob.id, view); view.userData.knock = 0; view.userData.swallowed = false; }
       this.place(view, ob, world, time);
     }
     for (const [id, view] of this.obstacleViews) if (!seen.has(id)) { this.give(view); this.obstacleViews.delete(id); }
@@ -202,6 +225,29 @@ export class EntityViews {
       roll += k * 4 * (ob.x >= 0 ? -1 : 1);
       pose.x += Math.cos(pose.heading) * k * 6 * (ob.x >= 0 ? 1 : -1);
       pose.z += Math.sin(pose.heading) * k * 6 * (ob.x >= 0 ? 1 : -1);
+    }
+    if (ob.def.id === 'slide') {
+      // pouring in from the outside bank: the billows lean in and roll, the heap shivers
+      const side = ob.x < 0 ? -1 : 1;
+      for (let i = 0; i < 3; i++) {
+        const m = view.getObjectByName('puff' + i)!;
+        const ph = time * (2.4 + i * 0.7) + ob.id + i * 2.1;
+        m.position.set(side * (0.6 + i * 0.5) + Math.sin(ph) * 0.15, -0.3, (i - 1) * 2.4);
+        m.scale.set(3.4 + Math.sin(ph * 0.8) * 0.3, 2.8 + i * 0.35 + Math.sin(ph) * 0.25, 1);
+        m.rotation.set(0, 0, -side * (0.12 + Math.sin(ph * 0.5) * 0.05));
+      }
+      const heap = view.children[0];
+      heap.scale.set(1 + Math.sin(time * 9 + ob.id) * 0.03, 1, 1);
+      heap.position.x = side * 0.3;
+    }
+    // swallowed by the avalanche behind her (0.2.0): it tips over and sinks into the snow
+    const front = world.avalanche.s;
+    if (world.mode !== 'attract' && ob.s < front + 1.5) {
+      if (!view.userData.swallowed) { view.userData.swallowed = true; this.onSwallow?.(ob); }
+      const k = Math.max(0, Math.min(1, (front + 1.5 - ob.s) / 7));
+      y -= k * 3.2;
+      tilt += k * 1.1;
+      roll += k * 0.8 * (ob.x >= 0 ? 1 : -1);
     }
     view.position.set(pose.x, y, pose.z);
     view.rotation.set(tilt, yaw, roll, 'YXZ');

@@ -8,6 +8,7 @@ import { Rng } from '../core/rng';
 const FLAKES = 260;
 const SPRAY = 320;
 const STARS = 90;
+const DRIFT = 220;
 
 function dotTexture(): THREE.Texture {
   const c = document.createElement('canvas'); c.width = c.height = 32;
@@ -34,13 +35,14 @@ class Pool {
   readonly points: THREE.Points;
   pos: Float32Array; col: Float32Array; vel: Float32Array; life: Float32Array; base: Float32Array;
   next = 0;
-  constructor(readonly n: number, mat: THREE.PointsMaterial, readonly gravity: number) {
-    this.pos = new Float32Array(n * 3); this.col = new Float32Array(n * 3); this.vel = new Float32Array(n * 3);
+  constructor(readonly n: number, mat: THREE.PointsMaterial, readonly gravity: number, readonly drag = 1.5, readonly alpha = false) {
+    this.pos = new Float32Array(n * 3); this.col = new Float32Array(n * (alpha ? 4 : 3)); this.vel = new Float32Array(n * 3);
     this.life = new Float32Array(n); this.base = new Float32Array(n * 4);
     for (let i = 0; i < n; i++) this.pos[i * 3 + 1] = -1e5;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
-    g.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
+    // with `alpha` the colour carries an opacity, so a puff fades out instead of darkening
+    g.setAttribute('color', new THREE.BufferAttribute(this.col, alpha ? 4 : 3));
     this.points = new THREE.Points(g, mat);
     this.points.frustumCulled = false;
   }
@@ -62,10 +64,13 @@ class Pool {
       const j = i * 3;
       if (this.life[i] <= 0) { p[j + 1] = -1e5; continue; }
       v[j + 1] -= this.gravity * dt;
-      v[j] *= 1 - dt * 1.5; v[j + 2] *= 1 - dt * 1.5;
+      v[j] *= 1 - dt * this.drag; v[j + 2] *= 1 - dt * this.drag;
       p[j] += v[j] * dt; p[j + 1] += v[j + 1] * dt; p[j + 2] += v[j + 2] * dt;
       const f = fade ? Math.min(1, this.life[i] / (this.base[i * 4 + 3] * 0.5)) : 1;
-      c[j] = this.base[i * 4] * f; c[j + 1] = this.base[i * 4 + 1] * f; c[j + 2] = this.base[i * 4 + 2] * f;
+      if (this.alpha) {
+        const k = i * 4, age = this.base[i * 4 + 3] - this.life[i];
+        c[k] = this.base[i * 4]; c[k + 1] = this.base[i * 4 + 1]; c[k + 2] = this.base[i * 4 + 2]; c[k + 3] = f * Math.min(1, age * 3);
+      } else { c[j] = this.base[i * 4] * f; c[j + 1] = this.base[i * 4 + 1] * f; c[j + 2] = this.base[i * 4 + 2] * f; }
     }
     this.points.geometry.getAttribute('position').needsUpdate = true;
     this.points.geometry.getAttribute('color').needsUpdate = true;
@@ -79,6 +84,8 @@ export class Effects {
   private fPos = new Float32Array(FLAKES * 3);
   private spray: Pool;
   private stars: Pool;
+  /** Spindrift (0.2.0): soft clouds of powder blown down the mountain ahead of the avalanche, and her breath. */
+  private drifts: Pool;
   private c = new THREE.Color();
   enabled = true;
   /** 0..1: how hard it is snowing (heavier as the avalanche closes in). */
@@ -97,6 +104,25 @@ export class Effects {
     this.group.add(this.spray.points);
     this.stars = new Pool(STARS, new THREE.PointsMaterial({ map: starTexture(), size: 0.3, vertexColors: true, transparent: true, depthWrite: false, alphaTest: 0.1 }), 4);
     this.group.add(this.stars.points);
+    this.drifts = new Pool(DRIFT, new THREE.PointsMaterial({ map: dot, size: 1.5, vertexColors: true, transparent: true, depthWrite: false, opacity: 0.6 }), 0.4, 0.25, true);
+    this.group.add(this.drifts.points);
+  }
+
+  /** A soft cloud of blown powder moving with velocity (`vx`, `vy`, `vz`), fading as it goes. */
+  drift(x: number, y: number, z: number, vx: number, vy: number, vz: number, life = 2.2, size = 1): void {
+    if (!this.enabled) return;
+    const k = 0.92 + this.rng.next() * 0.08;
+    this.c.setRGB(k * 0.96, k * 0.98, k);
+    this.drifts.emit(this.rng, x, y, z, this.c, 1, 0.6 * size, 0.3, life, vx, vz);
+    const i = (this.drifts.next + DRIFT - 1) % DRIFT;
+    this.drifts.vel[i * 3 + 1] = vy + (this.rng.next() - 0.5) * 0.6;
+  }
+
+  /** A breath in the cold air. */
+  puff(x: number, y: number, z: number, vx: number, vz: number): void {
+    if (!this.enabled) return;
+    this.c.setRGB(0.9, 0.93, 0.98);
+    this.spray.emit(this.rng, x, y, z, this.c, 2, 0.35, 0.9, 0.45, vx, vz);
   }
 
   /** A puff of snow. `dx`/`dz` add a drift (the board's direction of travel). */
@@ -135,5 +161,6 @@ export class Effects {
     this.flakes.geometry.getAttribute('position').needsUpdate = true;
     this.spray.update(dt, false);
     this.stars.update(dt, true);
+    this.drifts.update(dt, true);
   }
 }

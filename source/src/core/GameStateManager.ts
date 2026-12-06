@@ -9,6 +9,7 @@ import { Assets } from '../render/assets';
 import { AvalancheView } from '../render/AvalancheView';
 import { BoarderView } from '../render/BoarderView';
 import { CameraController } from '../render/CameraController';
+import { ChaseFX } from '../render/ChaseFX';
 import { Effects } from '../render/Effects';
 import { EntityViews } from '../render/EntityViews';
 import { Renderer } from '../render/Renderer';
@@ -21,7 +22,7 @@ import { World } from '../world/World';
 import { CFG } from './config';
 import { EventBus } from './events';
 import { PerformanceManager } from './PerformanceManager';
-import { clamp } from './rng';
+import { clamp, damp } from './rng';
 import { SaveSystem } from './SaveSystem';
 import { EMPTY_INPUT, type GameState, type InputFrame, type Pose, type Quality } from './types';
 
@@ -47,6 +48,15 @@ const TAGLINES: Record<ZoneId, string> = {
 
 const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
 const MAX_STEP = 1 / 60 + 1e-4;
+const mouth = new THREE.Vector3();
+
+/** What Pema shouts (0.2.0). */
+const SHOUTS = {
+  close: ["It's right behind me!", 'Go, go, go!', "Don't look back!", 'Faster!', 'Not today!'],
+  surge: ["Whoa! It's surging!", "It's speeding up!", 'Here it comes!'],
+  slide: ['Watch the side!', 'Snow off the bank!', 'Look out!'],
+  crack: ["It's cracking!", 'The whole slope is going!'],
+};
 
 export class GameStateManager {
   state: GameState = 'boot';
@@ -65,6 +75,19 @@ export class GameStateManager {
   private boarder!: BoarderView;
   private avalanche!: AvalancheView;
   private effects = new Effects();
+  private chase!: ChaseFX;
+  // 0.2.0, the chase: timers and memory for the feelings of being chased
+  private timeScale = 1;
+  private padRumbleAt = 0;
+  private lastBeats = 0;
+  private breathIn = 1;
+  private glanceIn = 5;
+  private shoutAt = -99;
+  private wasDanger = false;
+  private seenSlides = new Set<number>();
+  private driftAcc = 0;
+  private fear = 0;
+  private lastLookBack = -99;
   private frameInput: InputFrame = { ...EMPTY_INPUT };
   private focus = new THREE.Vector3();
   private lastTime = 0;
@@ -145,7 +168,8 @@ export class GameStateManager {
     this.entities = new EntityViews(m, this.assets);
     this.boarder = new BoarderView(this.assets, m);
     this.avalanche = new AvalancheView(this.assets.art);
-    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group);
+    this.chase = new ChaseFX(m, this.assets);
+    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group, this.chase.group);
     this.wireEvents();
     this.applySettings();
     this.world.reset(this.opts.seed ?? 7, 'attract', 'summit');
@@ -168,6 +192,8 @@ export class GameStateManager {
     this.boarder.reset();
     this.boarder.menu = false;
     this.camera.menuMode = false;
+    this.camera.snap();
+    this.seenSlides.clear(); this.wasDanger = false; this.shoutAt = -99; this.fear = 0; this.lastLookBack = -99; this.timeScale = 1;
     this.input.clear();
     this.input.enabled = true;
     this.state = 'playing';
@@ -239,6 +265,7 @@ export class GameStateManager {
     this.audio.musicOn = s.music;
     this.audio.musicQuiet = s.musicQuiet;
     this.camera.tremble = s.speedFx;
+    this.input.vibrate = s.vibration !== false;
     this.ui.setSpeedFx(s.speedFx);
     this.input.bindings = s.bindings;
     this.input.swipeSensitivity = s.swipe;
@@ -263,7 +290,24 @@ export class GameStateManager {
   private wireEvents(): void {
     const ev = this.events, a = this.audio, fx = this.effects, w = this.world;
     const at = (s: number, x: number, y: number) => w.path.pose(s, x, y, pose);
-    const buzz = (ms: number) => { try { navigator.vibrate?.(ms); } catch { /* not supported */ } };
+    const buzz = (ms: number) => { if (this.save.data.settings.vibration === false) return; try { navigator.vibrate?.(ms); } catch { /* not supported */ } };
+    const pad = this.input;
+    const say = (list: string[], gap = 5) => {
+      if (this.state !== 'playing' || !w.player.alive || this.clock - this.shoutAt < gap) return;
+      this.shoutAt = this.clock;
+      this.ui.shout(list[Math.floor(Math.random() * list.length)]);
+    };
+    // the avalanche swallows what she has passed: a piece of it comes tumbling down the bank past her
+    this.entities.onSwallow = ob => {
+      if (this.state !== 'playing') return;
+      this.chase.fling(w, ob.def.id === 'slide' || ob.def.id === 'powder' || ob.def.id === 'kicker' || ob.def.id === 'crevasse' ? null : ob.def.id, ob.s, ob.x || (Math.random() < 0.5 ? -1 : 1));
+    };
+    this.chase.onCrack = () => {
+      if (this.state !== 'playing') return;
+      a.crack(); this.camera.jolt(0.06); pad.rumble(0.2, 0.6, 140);
+      if (Math.random() < 0.35) say(SHOUTS.crack, 6);
+    };
+    this.chase.onSlab = () => { if (this.state === 'playing') a.slab(); };
 
     ev.on('coin', e => { a.coin(e.streak); at(e.s, e.x, e.y); fx.stars3(pose.x, pose.y, pose.z, 3, 2); });
     ev.on('jump', e => { a.jump(e.ramp); if (e.ramp) a.flip(); this.ui.noteAction('jump'); const p = w.player; at(p.s, p.x, 0.1); fx.snow(pose.x, pose.y, pose.z, 10, 2.2, 2.2, 0.5); });
@@ -281,14 +325,14 @@ export class GameStateManager {
     });
     ev.on('crouch', () => { a.crouch(); this.ui.noteAction('crouch'); });
     ev.on('hit', e => {
-      a.hit(); this.camera.jolt(0.35); this.ui.hurt(); buzz(70);
+      a.hit(); this.camera.jolt(0.35); this.ui.hurt(); buzz(70); pad.rumble(0.8, 0.8, 220);
       const p = w.player; at(p.s + 0.8, p.x, 0.9);
       fx.snow(pose.x, pose.y, pose.z, 30, 5, 3.5, 0.7);
       fx.stars3(pose.x, pose.y + 0.6, pose.z, 5, 2.6);
       if (e.hearts > 0) this.ui.popup(e.hearts === 1 ? 'Last chance!' : 'Ouch!', 'bad');
     });
     ev.on('crash', e => {
-      if (e.kind === 'avalanche') { a.buried(); this.camera.jolt(0.6); buzz(300); }
+      if (e.kind === 'avalanche') { a.buried(); this.camera.jolt(0.6); buzz(300); pad.rumble(1, 1, 900); }
       else { a.crash(); this.camera.jolt(0.5); buzz(180); }
       const p = w.player; at(p.s, p.x, 0.5);
       fx.snow(pose.x, pose.y, pose.z, 60, 6, 4, 1.0);
@@ -326,7 +370,17 @@ export class GameStateManager {
     ev.on('whoosh', e => a.whoosh(e.big));
     ev.on('yak', () => a.yak());
     ev.on('heart', () => { a.cleanHop(); this.ui.popup('New stretch: +1 heart', 'good'); });
-    ev.on('surge', () => { a.surge(); this.camera.jolt(0.25); buzz(120); });
+    ev.on('surge', () => {
+      a.surge(); this.camera.jolt(0.25); buzz(120); pad.rumble(1, 0.7, 700);
+      // swing round to see it break over the ridge behind her (not more than once every 12 s), she glances back
+      if (this.state === 'playing' && w.player.alive && this.clock - this.lastLookBack > 12) {
+        this.lastLookBack = this.clock;
+        this.camera.lookBack(1.7);
+        this.boarder.glanceBack(1.3);
+      }
+      for (let i = 0; i < 3; i++) this.chase.fling(w, null);
+      say(SHOUTS.surge, 2);
+    });
     ev.on('caught', () => { this.ui.popup('The avalanche got you!', 'bad'); });
     ev.on('zone', e => {
       if (this.state !== 'playing') return;
@@ -355,6 +409,83 @@ export class GameStateManager {
   }
 
   /**
+   * The chase (0.2.0): everything that says the avalanche is coming, each frame. `close` 0..1, `running` = a live
+   * run with her on her board, (`fwdX`, `fwdZ`) the way down the run here.
+   */
+  private chaseFeel(real: number, close: number, running: boolean, fwdX: number, fwdZ: number): void {
+    const w = this.world, p = w.player, fx = this.effects;
+    this.fear = damp(this.fear, running ? close : 0, 3, real);
+    this.boarder.fear = this.fear;
+    this.chase.update(real * this.timeScale, w, close, running);
+
+    // spindrift: clouds of powder blown down the mountain ahead of the wave, overtaking her
+    if (running) {
+      this.driftAcc += real * (8 + close * close * 80);
+      while (this.driftAcc >= 1) {
+        this.driftAcc -= 1;
+        const side = (Math.random() - 0.5) * 22;
+        w.path.pose(p.s - 4 - Math.random() * 8, side, 0.4 + Math.random() * 3.2, pose);
+        const v = p.speed + 3 + close * 7 + Math.random() * 3;
+        fx.drift(pose.x, pose.y, pose.z, fwdX * v, 0.3, fwdZ * v, 2 + Math.random(), 1);
+      }
+    }
+    // the far end of the mountain mists over as the snow cloud catches up
+    const fog = this.renderer.scene.fog as THREE.Fog | null;
+    if (fog) { fog.near = CFG.fog.near - this.fear * 70; fog.far = CFG.fog.far - this.fear * 250; }
+
+    if (!running) { this.ui.slideWarn(0); this.ui.placeShout(null, 0); return; }
+
+    // the controller shakes with the ground, harder the closer it is; a heartbeat thumps through it too
+    const now = performance.now();
+    if (close > 0.3 && now > this.padRumbleAt) { this.padRumbleAt = now + 260; this.input.rumble(close * close * 0.55, close * 0.4, 300); }
+    if (this.audio.heartbeats !== this.lastBeats) {
+      this.lastBeats = this.audio.heartbeats;
+      this.input.rumble(0.6, 0.15, 90);
+      if (this.save.data.settings.vibration !== false) { try { navigator.vibrate?.([28, 170, 18]); } catch { /* not supported */ } }
+    }
+
+    // side slides: a warning arrow and a roar off the bank as one comes into view; snow pouring in all the while
+    let warnSide = 0;
+    for (const ob of w.obstacles.active) {
+      if (ob.def.id !== 'slide' || ob.sEnd < p.s - 2 || ob.sStart > p.s + 75) continue;
+      const side = ob.x < 0 ? -1 : 1;
+      if (ob.sStart > p.s + 4 && ob.sStart < p.s + 55) warnSide = side;
+      if (!this.seenSlides.has(ob.id)) {
+        this.seenSlides.add(ob.id);
+        this.audio.slide();
+        if (Math.abs(p.x - ob.x) < 1.5 && Math.random() < 0.6) this.ui.shout(SHOUTS.slide[Math.floor(Math.random() * SHOUTS.slide.length)]);
+      }
+      if (Math.random() < real * 30) {
+        w.path.pose(ob.sStart + Math.random() * ob.def.length, side * (CFG.slope.piste + 0.5 + Math.random() * 3), 1.5 + Math.random() * 2, pose);
+        fx.snow(pose.x, pose.y, pose.z, 2, 1.2, 1.2, 0.9, -side * Math.cos(pose.heading) * 4, -side * Math.sin(pose.heading) * 4);
+      }
+    }
+    this.ui.slideWarn(warnSide);
+
+    // Pema: glances back now and then when it is close, shouts as it closes in, and her breath shows in the cold
+    this.glanceIn -= real;
+    if (this.glanceIn <= 0) { if (close > 0.45) this.boarder.glanceBack(0.9); this.glanceIn = 3.5 + Math.random() * 4 - close * 1.5; }
+    const danger = w.gap < CFG.avalanche.warn;
+    if (danger && !this.wasDanger) {
+      this.shoutAt = Math.min(this.shoutAt, this.clock - 7);
+      if (this.clock - this.shoutAt >= 6) { this.shoutAt = this.clock; this.ui.shout(SHOUTS.close[Math.floor(Math.random() * SHOUTS.close.length)]); }
+    }
+    this.wasDanger = danger;
+    this.breathIn -= real;
+    if (this.breathIn <= 0) {
+      this.breathIn = 1.2 - close * 0.6 + Math.random() * 0.2;
+      this.boarder.mouth(mouth);
+      fx.puff(mouth.x, mouth.y, mouth.z, fwdX * p.speed * 0.85, fwdZ * p.speed * 0.85);
+    }
+    // keep her speech bubble by her head
+    this.boarder.mouth(mouth);
+    mouth.y += 0.35;
+    mouth.project(this.renderer.camera);
+    const W = this.host.clientWidth, H = this.host.clientHeight;
+    this.ui.placeShout(mouth.z < 1 ? (mouth.x + 1) / 2 * W + 14 : null, (1 - mouth.y) / 2 * H - 6);
+  }
+
+  /**
    * In Edge on Xbox the B button means "back" until the player chooses "Use game controls", and going back would
    * leave the game. One extra history entry absorbs it: the page stays, and B closes a panel or pauses instead.
    */
@@ -376,8 +507,11 @@ export class GameStateManager {
     const w = this.world, p = w.player;
 
     if (this.state !== 'paused' && this.state !== 'boot') {
-      const steps = Math.max(1, Math.ceil(real / MAX_STEP));
-      const dt = real / steps;
+      // a look back slows the world while the camera is turned away from what is coming
+      this.timeScale = 1 - 0.6 * this.camera.lookBackAmount;
+      const sim = real * this.timeScale;
+      const steps = Math.max(1, Math.ceil(sim / MAX_STEP));
+      const dt = sim / steps;
       for (let i = 0; i < steps; i++) {
         let inp: InputFrame = EMPTY_INPUT;
         if (this.state === 'playing') {
@@ -409,9 +543,15 @@ export class GameStateManager {
       // the avalanche: heavier snow in the air, the roar, a shake when it is right behind
       const close = w.mode === 'run' ? clamp(1 - w.gap / (CFG.avalanche.rest * 1.4), 0, 1) : this.state === 'menu' ? 0.35 : 0;
       this.effects.snowfall = 0.3 + close * 0.7;
-      if (w.mode === 'run' && p.alive && w.gap < CFG.avalanche.warn) this.camera.jolt(0.012 * (1 - w.gap / CFG.avalanche.warn));
+      const running = this.state === 'playing' && w.mode === 'run' && p.alive;
+      if (running && w.gap < CFG.avalanche.warn) this.camera.jolt(0.012 * (1 - w.gap / CFG.avalanche.warn));
+      // a ground tremor well before that (Settings > Speed effects off keeps it to the knocks)
+      if (running && this.camera.tremble && close > 0.25) this.camera.jolt(0.0035 * (close - 0.25));
+      this.chaseFeel(real, close, running, fwdX, fwdZ);
       this.avalanche.update(w, this.clock);
+      this.slope.bury(w.mode === 'attract' ? -Infinity : w.avalanche.s);
       this.camera.update(real, w, this.clock);
+      this.ui.lookBack(this.camera.lookBackAmount);
       const cam = this.renderer.camera.position;
       this.effects.update(real, cam, fwdX, fwdZ, p.speed);
       this.renderer.update(this.focus);

@@ -35,6 +35,14 @@ export class BoarderView {
   private lastHearts = 3;
   /** The menu's slow S-turns (the title screen). */
   menu = false;
+  /** 0..1: how close the avalanche is (0.2.0): she rides lower and tenser with it on her heels. */
+  fear = 0;
+  private glanceT = 0;
+  private glanceLen = 0;
+  /** Look back over her shoulder at the avalanche for a moment. */
+  glanceBack(seconds = 0.9): void { if (this.glanceT <= 0) { this.glanceT = seconds; this.glanceLen = seconds; } }
+  /** Where her mouth is, in the world (for her breath in the cold). */
+  mouth(out: THREE.Vector3): THREE.Vector3 { this.head.updateWorldMatrix(true, false); return out.set(0, 0.14, 0.09).applyMatrix4(this.head.matrixWorld); }
 
   constructor(private assets: Assets, mats: Materials) {
     const add = (name: string, parent: THREE.Object3D, at: THREE.Vector3) => {
@@ -114,6 +122,8 @@ export class BoarderView {
     if (p.crouching) { crouch = 0.5; bend = -0.5; }
     if (!p.grounded) { crouch = Math.max(crouch, 0.28); }
     crouch += p.landSquash * 0.22;
+    // the avalanche on her heels: lower and leaning on
+    if (p.alive && !p.finished) { crouch += this.fear * 0.14; bend -= this.fear * 0.18; }
     if (p.finished && p.speed < 6) { crouch = 0.04; bend = -0.05; }
     this.c = damp(this.c, crouch, 14, dt);
     this.bend = damp(this.bend, bend, 10, dt);
@@ -121,8 +131,12 @@ export class BoarderView {
     this.leg('L', hipY); this.leg('R', hipY);
     this.hips.position.y = hipY;
     // shoulders turned a little down the mountain, head looking where she is going
-    this.hips.rotation.set(0, 0.3, this.bend);
-    this.head.rotation.set(0, 0.55, -this.bend * 0.7);
+    // a glance back up the mountain: head and shoulders turn round over her back shoulder, and back
+    this.glanceT = Math.max(0, this.glanceT - dt);
+    const u = this.glanceT > 0 && p.alive ? 1 - this.glanceT / this.glanceLen : 1;
+    const g = Math.min(1, Math.sin(Math.PI * u) * 1.6);
+    this.hips.rotation.set(0, 0.3 - g * 0.45, this.bend);
+    this.head.rotation.set(0, 0.55 - g * 2.0, -this.bend * 0.7 + g * 0.15);
 
     // ---- arms: out for balance, tucked in for speed, up in the air for joy at the bottom
     const celebrate = p.finished && p.speed < 8;
@@ -192,5 +206,5 @@ export class BoarderView {
   }
 
   /** Reset the pose between runs. */
-  reset(): void { this.tumble = 0; this.sink = 0; this.wobble = 0; this.lastHearts = 3; this.c = 0.14; }
+  reset(): void { this.glanceT = 0; this.fear = 0; this.tumble = 0; this.sink = 0; this.wobble = 0; this.lastHearts = 3; this.c = 0.14; }
 }
