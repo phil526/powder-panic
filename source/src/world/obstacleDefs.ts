@@ -36,6 +36,8 @@ export const OBSTACLES: Record<string, ObstacleDef> = {
   chorten: def('chorten', 'Stone shrine', 'avoid', 2.4, 2.4, 0, 3.8),
   tent: def('tent', 'Expedition tent', 'avoid', 2.6, 2.4, 0, 1.7),
   yak: def('yak', 'Yak', 'avoid', 2.3, 1.5, 0, 1.9),
+  // a side slide: snow pouring off the bank from a gully into an outer lane (0.2.0, the chase). Too tall to hop.
+  slide: def('slide', 'Side slide', 'avoid', 7, 2.6, 0, 2.6),
   // launch
   kicker: def('kicker', 'Snow kicker', 'ramp', 3.4, 2.4, 0, 1.05),
   // harmless: fresh powder to plough through

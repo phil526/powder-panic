@@ -180,7 +180,8 @@ export class World {
     }
 
     this.obstacles.generate(ahead);
-    this.obstacles.trim(p.s - 25);
+    // kept until the avalanche has swallowed them (they tumble into it behind her), but never long past her
+    this.obstacles.trim(Math.min(p.s - 25, Math.max(p.s - 70, this.avalanche.s - 10)));
 
     // a new part of the mountain
     const here = this.path.chunkAt(p.s).zone;

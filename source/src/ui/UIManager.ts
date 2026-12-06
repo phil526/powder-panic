@@ -106,7 +106,7 @@ export class UIManager {
       <div class="hud hidden">
         <div class="speedfx"></div>
         <div class="rushfx"></div>
-        <div class="avfx"><img alt="" src="${avalancheUrl}"></div>
+        <div class="avfx" style="--avimg:url(${avalancheUrl})"><i class="l1"></i><i class="l2"></i><i class="l3"></i><b class="spray"></b></div>
         <div class="hud-tl">
           <div class="portrait" title="The rider"></div>
           <div class="vitals">
@@ -127,6 +127,8 @@ export class UIManager {
         <div class="popups"></div>
         <div class="district-banner"><b></b><span></span><em></em></div>
         <div class="warn hidden"><b>!</b>AVALANCHE<br>RIGHT BEHIND YOU</div>
+        <div class="slidewarn hidden"><b>!</b><span>SLIDE</span></div>
+        <div class="shout hidden"><span></span></div>
         <div class="hints">
           <div class="hint lr" data-h="lr"><span class="arrow">↔</span><span class="t"></span></div>
           <div class="hint up" data-h="up"><span class="arrow">↑</span><span class="t"></span></div>
@@ -147,6 +149,7 @@ export class UIManager {
     this.mult = this.hud.querySelector('.mult')!;
     this.scoreEl = this.hud.querySelector('.score')!; this.distEl = this.hud.querySelector('.dist')!;
     this.popups = this.hud.querySelector('.popups')!; this.warn = this.hud.querySelector('.warn')!;
+    this.slideEl = this.hud.querySelector('.slidewarn')!; this.shoutEl = this.hud.querySelector('.shout')!;
     this.hurtEl = this.hud.querySelector('.hurt')!; this.touch = this.hud.querySelector('.touch')!;
     this.keys = this.hud.querySelector('.keys')!;
     this.mphEl = this.hud.querySelector('.mph')!; this.speedFx = this.hud.querySelector('.speedfx')!; this.rushFx = this.hud.querySelector('.rushfx')!;
@@ -465,7 +468,8 @@ export class UIManager {
       </div>
       ${padFirst ? '' : pad}
       <h3>The avalanche</h3>
-      <p>The gauge at the top shows how far behind you the avalanche is. It keeps pace with the mountain and surges forward every so often. A knock slows you down and lets it close in; tucking and turbo wax open the gap again. When it is right behind you the screen fills with snow.</p>
+      <p>The gauge at the top shows how far behind you the avalanche is. It keeps pace with the mountain and surges forward every so often. A knock slows you down and lets it close in; tucking and turbo wax open the gap again. The snow along the bottom of the screen rises as it closes in.</p>
+      <p>Watch for side slides: snow pouring off the bank into an outer lane. A red SLIDE sign shows which side it is coming from. You cannot hop it, so steer into another lane.</p>
       <h3>Scoring</h3>
       <p>Tricks, clean jumps and close calls build your combo, and the combo raises the score multiplier up to x${CFG.score.maxMultiplier}. A knock, or leaving it too long, drops it. Every snow kicker throws you into a backflip, a cork or a front flip by itself, and leaves time for one more trick of your own.</p>
       <p>A run in the top ten goes on the leaderboard under three initials. The table is kept on this device and starts with ten house scores to beat, from the pika on 1,000 to the yeti on 70,000.</p>
@@ -487,6 +491,7 @@ export class UIManager {
       <div class="opt"><span>Sound</span>${seg('sound', [['1', 'On'], ['0', 'Off']], s.sound ? '1' : '0')}</div>
       <div class="opt"><span>Music</span>${seg('music', [['1', 'On'], ['q', 'Quiet'], ['0', 'Off']], !s.music ? '0' : s.musicQuiet ? 'q' : '1')}</div>
       <div class="opt"><span>Speed effects</span>${seg('speedfx', [['1', 'On'], ['0', 'Off']], s.speedFx ? '1' : '0')}</div>
+      <div class="opt"><span>Vibration</span>${seg('vibration', [['1', 'On'], ['0', 'Off']], s.vibration !== false ? '1' : '0')}</div>
       <div class="opt"><span>Graphics</span>${seg('quality', [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Med'], ['high', 'High']], s.quality)}</div>
       <div class="opt"><span>Swipe length</span>${seg('swipe', [['1.4', 'Short'], ['1', 'Normal'], ['0.7', 'Long']], swipe)}</div>
       <div class="opt"><span>3D models</span>${seg('models', [['1', 'On'], ['0', 'Off']], s.models ? '1' : '0')}</div>
@@ -514,6 +519,7 @@ export class UIManager {
         case 'sound': s.sound = v === '1'; break;
         case 'music': s.music = v !== '0'; s.musicQuiet = v === 'q'; break;
         case 'speedfx': s.speedFx = v === '1'; break;
+        case 'vibration': s.vibration = v === '1'; break;
         case 'quality': s.quality = v as QualitySetting; break;
         case 'swipe': s.swipe = parseFloat(v); break;
         case 'models': s.models = v === '1'; break;
@@ -852,8 +858,10 @@ export class UIManager {
       this.progAva.style.left = `${Math.max(0, prog - Math.min(0.2, gap / 2000)) * 100}%`;
       L.gap = gap;
     }
-    // snow pouring over the top of the screen as it closes in
-    const av = world.mode === 'won' ? 0 : Math.round(Math.max(0, Math.min(1, (CFG.avalanche.warn - world.gap) / CFG.avalanche.warn)) * 40) / 40;
+    // the avalanche wall churning along the bottom of the screen, taller the closer it is (0.6.x: Philip,
+    // "at the bottom of the screen there should be avalanche snow following you down")
+    const A2 = CFG.avalanche;
+    const av = world.mode === 'won' ? -0.6 : Math.round(Math.max(0, Math.min(1, (A2.warn * 2 - world.gap) / (A2.warn * 2 - 4))) * 40) / 40;
     if (av !== L.av) { this.avfx.style.setProperty('--av', String(av)); L.av = av; }
     const warn = p.alive && world.mode === 'run' && world.gap < CFG.avalanche.warn * 0.6;
     if (warn !== L.warn) { this.warn.classList.toggle('hidden', !warn); L.warn = warn; }
@@ -868,6 +876,36 @@ export class UIManager {
       if (this.hintStage >= 3) this.hintsActive = false;
     } else if (L.hint) this.setHint('');
   }
+
+  private slideEl!: HTMLElement; private shoutEl!: HTMLElement;
+  private slideSide = 0; private shoutUntil = 0;
+
+  /** A side slide is pouring in ahead from this side (-1 left, 1 right, 0 none). */
+  slideWarn(side: number): void {
+    if (side === this.slideSide) return;
+    this.slideSide = side;
+    this.slideEl.classList.toggle('hidden', !side);
+    this.slideEl.classList.toggle('right', side > 0);
+  }
+
+  /** Pema shouts (a speech bubble by her head for a moment). */
+  shout(text: string): void {
+    this.shoutEl.firstElementChild!.textContent = text;
+    this.shoutEl.classList.remove('hidden', 'pop'); void this.shoutEl.offsetWidth; this.shoutEl.classList.add('pop');
+    this.shoutUntil = performance.now() + 1700;
+  }
+
+  /** Keep the bubble by her head: screen position in pixels, or null when she is off screen. */
+  placeShout(x: number | null, y: number): void {
+    if (this.shoutEl.classList.contains('hidden')) return;
+    if (x === null || performance.now() > this.shoutUntil) { this.shoutEl.classList.add('hidden'); return; }
+    // the television layout zooms the whole interface: undo that for a position measured on the screen
+    const z = this.tv ? parseFloat(this.root.style.getPropertyValue('--tv')) || 1 : 1;
+    this.shoutEl.style.transform = `translate(${(x / z).toFixed(0)}px, ${(y / z).toFixed(0)}px)`;
+  }
+
+  /** 0..1 while the camera looks back at the avalanche: the wall along the bottom gives way to the real thing. */
+  lookBack(amount: number): void { this.hud.style.setProperty('--lb', amount.toFixed(2)); }
 
   popup(text: string, tone: 'good' | 'bad' | 'info'): void {
     while (this.popups.childElementCount >= 3) this.popups.firstElementChild!.remove();

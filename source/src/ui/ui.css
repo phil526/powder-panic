@@ -157,10 +157,23 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; touch-action
 @keyframes warnc { to { background: #ff3350; } }
 .hud .warn { animation-name: warnc; }
 
-/* the avalanche pouring over the top of the screen when it is right behind her (--av 0..1) */
-.avfx { position: absolute; left: -10%; right: -10%; top: 0; height: 60%; --av: 0; pointer-events: none; opacity: calc(var(--av) * 1.4); transform: translateY(calc(-100% + var(--av) * 62%)); transition: transform 0.25s, opacity 0.25s; }
-.avfx img { width: 100%; height: 100%; object-fit: cover; object-position: center bottom; transform: scaleY(-1); filter: drop-shadow(0 10px 18px rgba(255, 255, 255, 0.9)); }
-.avfx::after { content: ""; position: absolute; inset: 0; background: linear-gradient(rgba(240, 246, 255, 0.95), rgba(240, 246, 255, 0) 70%); }
+/* the avalanche wall churning along the bottom of the screen, following her down (--av 0..1 = far..about to catch
+   her; below 0 it sinks away at base camp). Three layers of the painted wave rock and swell out of step, a fourth
+   puffs spray upwards. Transforms and opacity only, so it stays cheap on the Xbox. */
+.avfx { opacity: calc(1 - var(--lb, 0)); position: absolute; left: 0; right: 0; bottom: 0; height: max(0%, calc(9% + var(--av) * 27%)); --av: 0.4; pointer-events: none; transition: height 0.45s ease-out; }
+.avfx i, .avfx b { position: absolute; left: -30%; width: 160%; bottom: -16%; height: 120%; background: var(--avimg) center bottom / 100% 100% no-repeat; will-change: transform; -webkit-mask-image: linear-gradient(transparent, #000 16%); mask-image: linear-gradient(transparent, #000 10%); }
+.avfx .l1 { opacity: 0.92; filter: brightness(0.8) saturate(1.35); bottom: -4%; height: 128%; animation: avchurn1 3.4s ease-in-out infinite alternate; }
+.avfx .l2 { animation: avchurn2 2.6s ease-in-out infinite alternate; }
+.avfx .l3 { left: -45%; width: 190%; bottom: -34%; height: 105%; animation: avchurn3 1.9s ease-in-out infinite alternate; }
+.avfx .spray { bottom: 30%; height: 70%; opacity: 0; transform-origin: 50% 100%; animation: avspray 1.6s ease-out infinite; }
+.avfx::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 38%; background: linear-gradient(rgba(240, 246, 255, 0), rgba(240, 246, 255, 0.96) 70%); }
+@keyframes avchurn1 { from { transform: translate3d(-4%, 3%, 0) scale(1, 0.96); } to { transform: translate3d(5%, -3%, 0) scale(1.04, 1.05); } }
+@keyframes avchurn2 { from { transform: translate3d(6%, 2%, 0) scaleX(-1); } to { transform: translate3d(-5%, -5%, 0) scale(-1.05, 1.07); } }
+@keyframes avchurn3 { from { transform: translate3d(-3%, 4%, 0); } to { transform: translate3d(4%, -2%, 0) scaleY(1.08); } }
+@keyframes avspray { 0% { opacity: 0; transform: translate3d(0, 20%, 0) scale(0.9, 0.5); } 30% { opacity: 0.55; } 100% { opacity: 0; transform: translate3d(3%, -30%, 0) scale(1.1, 0.9); } }
+.hud.calm .avfx i, .hud.calm .avfx b { animation-duration: 6s; }
+/* tall screens: keep the painting's shape and repeat it sideways rather than stretch it upwards */
+@media (max-aspect-ratio: 1/1) { .avfx i, .avfx b { background-size: auto 100%; background-repeat: repeat-x; } }
 
 /* level complete */
 .complete-art { position: relative; height: 140px; margin: -6px -6px 0; border-radius: 14px; background-size: cover; background-position: center 60%; border: 2px solid #fff; display: grid; place-items: end center; overflow: hidden; }
@@ -381,3 +394,19 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; touch-action
 .initials .slot button { width: 62px; height: 40px; border-radius: 10px; background: rgba(255, 255, 255, 0.14); color: #fff; font-size: 17px; }
 .initials .slot button:active { background: var(--red); }
 .btn.entry-on { outline: 4px solid #fff; outline-offset: 3px; }
+
+/* 0.2.0, the chase: a side slide pouring in ahead (from the side it is on), and Pema's shouts */
+.slidewarn { position: absolute; left: calc(14px + var(--sal)); top: 44%; padding: 6px 12px 6px 9px; border-radius: 14px; background: var(--red); border: 2px solid #fff; font-size: 16px; font-weight: 900; font-style: italic; letter-spacing: 0.04em; box-shadow: 0 3px 0 rgba(11, 18, 38, 0.4); animation: slidew 0.32s infinite alternate; }
+.slidewarn b { display: inline-block; margin-right: 6px; }
+.slidewarn span::before { content: "\25C0  "; }
+.slidewarn.right { left: auto; right: calc(14px + var(--sar)); }
+.slidewarn.right span::before { content: ""; }
+.slidewarn.right span::after { content: "  \25B6"; }
+@keyframes slidew { to { background: #ff3350; transform: translateX(var(--sx, -4px)); } }
+.slidewarn.right { --sx: 4px; }
+.shout { position: absolute; left: 0; top: 0; z-index: 6; pointer-events: none; will-change: transform; }
+.shout span { display: block; transform: translate(-10%, -100%); padding: 6px 11px; background: #fff; color: #12203f; border: 3px solid #12203f; border-radius: 14px; font-size: 15px; font-weight: 900; font-style: italic; white-space: nowrap; box-shadow: 0 3px 0 rgba(11, 18, 38, 0.35); }
+.shout span::after { content: ""; position: absolute; left: 14px; bottom: -11px; border: 8px solid transparent; border-top: 10px solid #12203f; border-bottom: 0; }
+.shout.pop span { animation: shoutpop 0.22s ease-out; }
+@keyframes shoutpop { from { transform: translate(-10%, -100%) scale(0.4); } }
+.tv .shout span { font-size: 20px; }

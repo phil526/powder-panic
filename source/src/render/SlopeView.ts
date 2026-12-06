@@ -58,7 +58,7 @@ const LOOK: Record<string, { run: Surface; bank: Surface }> = {
   forest: { run: 'groomed', bank: 'powder' },
 };
 
-interface Built { index: number; meshes: THREE.Mesh[]; }
+interface Built { index: number; meshes: THREE.Mesh[]; s0: number; decor: THREE.Mesh | null; }
 
 /** Several baked kit pieces merged into one geometry. */
 class Merger {
@@ -137,6 +137,20 @@ export class SlopeView {
     }
   }
 
+  /**
+   * The avalanche swallows the scenery it passes (0.2.0): a stretch's trees, huts and flags sink into the snow
+   * once the front is past most of it. `front` is where the front is; the title screen passes -Infinity.
+   */
+  bury(front: number): void {
+    const L = CFG.slope.chunkLength;
+    for (const b of this.built) {
+      if (!b.decor) continue;
+      const k = Math.max(0, Math.min(1, (front - (b.s0 + L * 0.55)) / 16));
+      b.decor.position.y = -k * k * 9;
+      b.decor.visible = k < 1;
+    }
+  }
+
   clear(): void { for (const b of this.built) this.drop(b); this.built.length = 0; }
 
   private drop(b: Built): void {
@@ -197,8 +211,10 @@ export class SlopeView {
 
     // ---- scenery
     const decor = this.decorate(ch, world);
+    let decorMesh: THREE.Mesh | null = null;
     if (decor) {
       const m = new THREE.Mesh(decor, this.mats.prop);
+      decorMesh = m;
       m.castShadow = this.shadows; m.receiveShadow = true;
       meshes.push(m);
     }
@@ -217,7 +233,7 @@ export class SlopeView {
       meshes.push(line);
     }
     for (const m of meshes) this.group.add(m);
-    return { index: ch.index, meshes };
+    return { index: ch.index, meshes, s0: ch.s0, decor: decorMesh };
   }
 
   /** Everything that stands on this segment's snow, merged. */

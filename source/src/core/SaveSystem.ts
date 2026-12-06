@@ -23,6 +23,7 @@ export interface Settings {
   music: boolean;           // the music track (or the fallback beat)
   musicQuiet: boolean;      // play the music at under half level
   speedFx: boolean;         // speed lines, camera tremble and flickering screen edges (off = calmer picture)
+  vibration?: boolean;      // the controller and phone shake as the avalanche closes in (0.2.0; missing = on)
   name: string;             // the initials last entered on the leaderboard ('' until the first time)
   district: string;         // the district a ride starts in (one that has been reached); 'camden' until another is chosen
 }
