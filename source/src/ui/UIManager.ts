@@ -13,7 +13,6 @@ import { ICON } from './icons';
 import portraitUrl from '../../assets/art/pp_ui_portrait.jpg?url';
 import logoUrl from '../../assets/art/pp_art_logo.webp?url';
 import basecampUrl from '../../assets/art/pp_art_basecamp.jpg?url';
-import avalancheUrl from '../../assets/art/pp_art_avalanche.webp?url';
 
 const powerUpIconUrl = (id: PowerUpId, _c?: number) => POWERUP_ICON[id];
 const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`;
@@ -70,7 +69,7 @@ export class UIManager {
   private noteEl!: HTMLElement;
   private bannerEl!: HTMLElement;
   private progFill!: HTMLElement; private progRider!: HTMLElement; private progAva!: HTMLElement;
-  private gauge!: HTMLElement; private gaugeText!: HTMLElement; private avfx!: HTMLElement;
+  private gauge!: HTMLElement; private gaugeText!: HTMLElement;
   /** The leaderboard screen, the last run as the game over screen shows it, and the initials being entered. */
   private boardEl!: HTMLElement;
   private overRun: { r: RunResult; records: { newBestScore: boolean; newBestDistance: boolean; newBestTime?: boolean }; placed: { rank: number; entry: BoardEntry } | null } | null = null;
@@ -106,7 +105,6 @@ export class UIManager {
       <div class="hud hidden">
         <div class="speedfx"></div>
         <div class="rushfx"></div>
-        <div class="avfx" style="--avimg:url(${avalancheUrl})"><i class="l1"></i><i class="l2"></i><i class="l3"></i><b class="spray"></b></div>
         <div class="hud-tl">
           <div class="portrait" title="The rider"></div>
           <div class="vitals">
@@ -158,7 +156,7 @@ export class UIManager {
       this.chips[id] = { el, bar: el.querySelector('b') as HTMLElement, on: false, frac: -1 };
     }
     this.progFill = this.hud.querySelector('.prog .fill')!; this.progRider = this.hud.querySelector('.prog .me')!; this.progAva = this.hud.querySelector('.prog .ava')!;
-    this.gauge = this.hud.querySelector('.gauge')!; this.gaugeText = this.hud.querySelector('.gauge .gt')!; this.avfx = this.hud.querySelector('.avfx')!;
+    this.gauge = this.hud.querySelector('.gauge')!; this.gaugeText = this.hud.querySelector('.gauge .gt')!;
     this.hud.querySelectorAll('.hint').forEach(h => { this.hintEls[(h as HTMLElement).dataset.h!] = h as HTMLElement; });
     this.wire(this.hud, { pause: () => this.cb.pause() });
 
@@ -468,7 +466,7 @@ export class UIManager {
       </div>
       ${padFirst ? '' : pad}
       <h3>The avalanche</h3>
-      <p>The gauge at the top shows how far behind you the avalanche is. It keeps pace with the mountain and surges forward every so often. A knock slows you down and lets it close in; tucking and turbo wax open the gap again. The snow along the bottom of the screen rises as it closes in.</p>
+      <p>The gauge at the top shows how far behind you the avalanche is. It keeps pace with the mountain and surges forward every so often. A knock slows you down and lets it close in; tucking and turbo wax open the gap again. Once it is within about 15 m you will see it breaking behind you, throwing snowballs past you. Blue arrows on the snow point to the clear lanes.</p>
       <p>Watch for side slides: snow pouring off the bank into an outer lane. A red SLIDE sign shows which side it is coming from. You cannot hop it, so steer into another lane.</p>
       <h3>Scoring</h3>
       <p>Tricks, clean jumps and close calls build your combo, and the combo raises the score multiplier up to x${CFG.score.maxMultiplier}. A knock, or leaving it too long, drops it. Every snow kicker throws you into a backflip, a cork or a front flip by itself, and leaves time for one more trick of your own.</p>
@@ -858,11 +856,6 @@ export class UIManager {
       this.progAva.style.left = `${Math.max(0, prog - Math.min(0.2, gap / 2000)) * 100}%`;
       L.gap = gap;
     }
-    // the avalanche wall churning along the bottom of the screen, taller the closer it is (0.6.x: Philip,
-    // "at the bottom of the screen there should be avalanche snow following you down")
-    const A2 = CFG.avalanche;
-    const av = world.mode === 'won' ? -0.6 : Math.round(Math.max(0, Math.min(1, (A2.warn * 2 - world.gap) / (A2.warn * 2 - 4))) * 40) / 40;
-    if (av !== L.av) { this.avfx.style.setProperty('--av', String(av)); L.av = av; }
     const warn = p.alive && world.mode === 'run' && world.gap < CFG.avalanche.warn * 0.6;
     if (warn !== L.warn) { this.warn.classList.toggle('hidden', !warn); L.warn = warn; }
 

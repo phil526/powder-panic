@@ -14,7 +14,7 @@ export const MIST_V = 0.2;
 /** How far below eye level the mist line is, as a slope (0.14 is about 8 degrees down). */
 export const HORIZON_DROP = 0.14;
 // the sun: high, behind the camera and to the left, so the faces the player sees are lit and shadows fall ahead
-export const SUN_DIR = new THREE.Vector3(-0.42, 0.8, 0.45).normalize();
+export const SUN_DIR = new THREE.Vector3(-0.5, 0.5, 0.55).normalize();   // 0.3.0: a lower sun, longer shadows across the lanes
 
 /** The snow surfaces painted on art sheet 5, in the order they sit in pp_art_tiles.jpg. */
 export type Surface = 'powder' | 'groomed' | 'ice' | 'rock';
@@ -106,9 +106,9 @@ export class Renderer {
     this.scene.background = new THREE.Color(SKY_TOP);
 
     // ---- light: hard bright sun and a cool blue sky fill, as on the art sheets
-    this.hemi = new THREE.HemisphereLight(0xdcecff, 0x8ea6d6, 1.7);
+    this.hemi = new THREE.HemisphereLight(0xdcecff, 0x8ea6d6, 1.45);
     this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight(0xfff4e2, 2.1);
+    this.sun = new THREE.DirectionalLight(0xfff4e2, 2.5);
     this.sun.shadow.mapSize.set(1024, 1024);
     const sc = this.sun.shadow.camera;
     sc.left = -22; sc.right = 22; sc.top = 30; sc.bottom = -16; sc.near = 5; sc.far = 160;

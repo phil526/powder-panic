@@ -41,7 +41,8 @@ export class AvalancheView {
     this.group.add(this.body);
   }
 
-  update(world: World, time: number): void {
+  /** `hideFrom`: cloud layers further down the run than this are hidden (in a run they would be in the chase camera's lap; 0.3.0's wave stands in). */
+  update(world: World, time: number, hideFrom = Infinity): void {
     const a = world.avalanche, path = world.path;
     const first = path.chunks[0];
     this.group.visible = !!first && a.s > first.s0 - 60 && world.player.s - a.s < 160;
@@ -51,6 +52,7 @@ export class AvalancheView {
       const s = a.s - L.back + Math.sin(time * 1.3 + L.phase) * 1.2;
       path.pose(Math.max(first.s0, s), L.x * 0.6, -2, pose);
       const m = L.mesh;
+      m.visible = s < hideFrom;
       m.position.set(pose.x, pose.y, pose.z);
       m.rotation.set(0, -pose.heading + Math.sin(time * 0.6 + L.phase) * 0.06, 0);
       // the cloud billows: it swells and sinks, more while it surges

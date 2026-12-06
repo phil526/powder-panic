@@ -10,6 +10,8 @@ import { AvalancheView } from '../render/AvalancheView';
 import { BoarderView } from '../render/BoarderView';
 import { CameraController } from '../render/CameraController';
 import { ChaseFX } from '../render/ChaseFX';
+import { LaneFX } from '../render/LaneFX';
+import { WaveFX } from '../render/WaveFX';
 import { Effects } from '../render/Effects';
 import { EntityViews } from '../render/EntityViews';
 import { Renderer } from '../render/Renderer';
@@ -76,6 +78,8 @@ export class GameStateManager {
   private avalanche!: AvalancheView;
   private effects = new Effects();
   private chase!: ChaseFX;
+  private lanes!: LaneFX;
+  private wave!: WaveFX;
   // 0.2.0, the chase: timers and memory for the feelings of being chased
   private timeScale = 1;
   private padRumbleAt = 0;
@@ -169,7 +173,9 @@ export class GameStateManager {
     this.boarder = new BoarderView(this.assets, m);
     this.avalanche = new AvalancheView(this.assets.art);
     this.chase = new ChaseFX(m, this.assets);
-    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group, this.chase.group);
+    this.lanes = new LaneFX();
+    this.wave = new WaveFX(this.assets.art);
+    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group, this.chase.group, this.lanes.group, this.wave.group);
     this.wireEvents();
     this.applySettings();
     this.world.reset(this.opts.seed ?? 7, 'attract', 'summit');
@@ -417,6 +423,7 @@ export class GameStateManager {
     this.fear = damp(this.fear, running ? close : 0, 3, real);
     this.boarder.fear = this.fear;
     this.chase.update(real * this.timeScale, w, close, running);
+    this.lanes.update(real, w, this.state === 'playing' && w.mode === 'run');
 
     // spindrift: clouds of powder blown down the mountain ahead of the wave, overtaking her
     if (running) {
@@ -548,7 +555,10 @@ export class GameStateManager {
       // a ground tremor well before that (Settings > Speed effects off keeps it to the knocks)
       if (running && this.camera.tremble && close > 0.25) this.camera.jolt(0.0035 * (close - 0.25));
       this.chaseFeel(real, close, running, fwdX, fwdZ);
-      this.avalanche.update(w, this.clock);
+      this.avalanche.update(w, this.clock, running && this.camera.lookBackAmount < 0.05 ? this.camera.chaseS - 0.5 : Infinity);
+      w.path.pose(this.camera.chaseS, 0, 0, pose);
+      this.wave.update(real * this.timeScale, this.clock, w, this.camera.chaseS, this.renderer.camera.position.y - pose.y, this.camera.lookBackAmount, running || (this.state === 'gameover' && w.mode === 'run'), this.effects);
+      this.camera.lift = running ? this.wave.k : 0;
       this.slope.bury(w.mode === 'attract' ? -Infinity : w.avalanche.s);
       this.camera.update(real, w, this.clock);
       this.ui.lookBack(this.camera.lookBackAmount);

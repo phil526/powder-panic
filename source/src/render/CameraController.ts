@@ -25,6 +25,11 @@ export class CameraController {
   private glanceT = 0;         // seconds left of a look to one side
   private glanceDir = 0;
   private glanceAmt = 0;
+  /** Where the chase camera sits along the run (0.3.0, the wave is drawn just in front of it). */
+  chaseS = 0;
+  /** 0..1: the avalanche wave is up behind her; the camera rises a little to show it (0.3.0). */
+  lift = 0;
+  private liftY = 0;
   private backT = 0;           // seconds into a look back at the avalanche (0.2.0)
   private backLen = 0;
   /** 0..1: how far the camera is swung round to look back up the mountain (the game slows time by it). */
@@ -61,7 +66,9 @@ export class CameraController {
     // wide screens see less height, so the camera sits further back and a little lower
     const wide = clamp((this.camera.aspect - 0.75) / 0.9, 0, 1);
     // the faster the ride, the lower the camera drops towards the road: the tarmac rushes by
-    world.path.pose(p.s - lerp(C.back, C.backLandscape, wide) + this.rush * 0.5, this.camX, lerp(C.height, C.heightLandscape, wide) + this.camY - speedT * 0.3 - this.rush * 0.2, pose);
+    this.liftY = damp(this.liftY, this.lift, 2.5, dt);
+    this.chaseS = p.s - lerp(C.back, C.backLandscape, wide) + this.rush * 0.5;
+    world.path.pose(this.chaseS, this.camX, lerp(C.height, C.heightLandscape, wide) + this.camY - speedT * 0.3 - this.rush * 0.2 + this.liftY * 0.75, pose);
     chasePos.set(pose.x, pose.y, pose.z);
     this.glanceT -= dt;
     this.glanceAmt = damp(this.glanceAmt, this.glanceT > 0 ? this.glanceDir : 0, this.glanceT > 0 ? 14 : 5, dt);
