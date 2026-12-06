@@ -109,6 +109,100 @@ function chequerTexture(): THREE.Texture {
   return t;
 }
 
+
+// ---- 0.3.0: the three lanes, easy to read (Philip, 6 Dec: "the snow makes it a bit invisible")
+/** Half the width of the lane overlay: just past the outer lanes' edges. */
+const LANE_HALF = 4.8;
+/** Metres of run one copy of the lane texture covers. */
+const LANE_REPEAT = 6;
+
+/**
+ * The run's markings, painted once: raked corduroy down each lane with smooth snow between, two board grooves
+ * down the middle of each, blue dye dashes on the two borders, the middle lane brighter and the outer two a
+ * touch bluer. Returns the picture and a height map of the ridges (so the low sun catches them).
+ */
+function laneTextures(): { map: THREE.Texture; bump: THREE.Texture } {
+  const W = 512, H = 512, pxm = W / (LANE_HALF * 2), pyv = H / LANE_REPEAT;
+  const X = (m: number) => (m + LANE_HALF) * pxm;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d')!;
+  const b = document.createElement('canvas'); b.width = W; b.height = H;
+  const h = b.getContext('2d')!;
+  h.fillStyle = '#808080'; h.fillRect(0, 0, W, H);
+  const lanes = [-CFG.slope.laneWidth, 0, CFG.slope.laneWidth];
+  lanes.forEach((cx, i) => {
+    const x0 = X(cx - 1.3), x1 = X(cx + 1.3);
+    // shade: the middle lane bright, the outer lanes a little bluer
+    g.fillStyle = i === 1 ? 'rgba(255,255,255,0.22)' : 'rgba(92,140,228,0.14)';
+    g.fillRect(x0, 0, x1 - x0, H);
+    // corduroy: fine raked ridges down the lane
+    for (let x = x0 + 3; x < x1 - 3; x += 7) {
+      const edge = Math.min(1, Math.min(x - x0, x1 - x) / 14);
+      g.fillStyle = `rgba(64,96,168,${0.2 * edge})`; g.fillRect(x, 0, 3, H);
+      g.fillStyle = `rgba(255,255,255,${0.3 * edge})`; g.fillRect(x + 3.5, 0, 2, H);
+      h.fillStyle = `rgba(30,30,30,${0.8 * edge})`; h.fillRect(x, 0, 3, H);
+      h.fillStyle = `rgba(230,230,230,${0.8 * edge})`; h.fillRect(x + 3.5, 0, 2.5, H);
+    }
+    // two grooves cut by the boards before her, down the middle of the lane
+    for (const o of [-0.16, 0.16]) {
+      g.strokeStyle = 'rgba(44,72,140,0.42)'; g.lineWidth = 4; g.beginPath();
+      for (let y = 0; y <= H; y += 16) { const x = X(cx + o) + Math.sin((y / H) * Math.PI * 2) * 2.5; y ? g.lineTo(x, y) : g.moveTo(x, y); }
+      g.stroke();
+      h.strokeStyle = '#000'; h.lineWidth = 5; h.beginPath(); h.moveTo(X(cx + o), 0); h.lineTo(X(cx + o), H); h.stroke();
+    }
+  });
+  // blue dye dashes on the two borders between the lanes (3 m on, 3 m off)
+  for (const bx of [-CFG.slope.laneWidth / 2, CFG.slope.laneWidth / 2]) {
+    const x = X(bx);
+    g.fillStyle = 'rgba(120,170,240,0.35)'; g.fillRect(x - 6, 0, 12, pyv * 3);
+    g.fillStyle = 'rgba(26,104,232,0.85)'; g.fillRect(x - 3, 4, 6, pyv * 3 - 8);
+  }
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace; map.wrapT = THREE.RepeatWrapping; map.anisotropy = 8;
+  const bump = new THREE.CanvasTexture(b); bump.wrapT = THREE.RepeatWrapping; bump.anisotropy = 8;
+  return { map, bump };
+}
+
+/** Orange snow-fence netting (a picture with holes). */
+function fenceTexture(): THREE.Texture {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 64;
+  const g = c.getContext('2d')!;
+  g.strokeStyle = '#ff6a12'; g.lineWidth = 3;
+  for (let x = -64; x < 192; x += 12) { g.beginPath(); g.moveTo(x, 64); g.lineTo(x + 32, 0); g.stroke(); g.beginPath(); g.moveTo(x, 0); g.lineTo(x + 32, 64); g.stroke(); }
+  g.fillStyle = '#ff6a12'; g.fillRect(0, 0, 128, 5); g.fillRect(0, 59, 128, 5);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 4;
+  return t;
+}
+
+/** Give a geometry one colour per vertex, from `colour(y)` (its height). */
+function paint(geo: THREE.BufferGeometry, colour: (y: number) => number): THREE.BufferGeometry {
+  const p = geo.getAttribute('position'), col: number[] = [], c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { c.setHex(colour(p.getY(i))); col.push(c.r, c.g, c.b); }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return geo;
+}
+/** A piste marker pole: orange and black bands. */
+const POLE_GEO = paint(new THREE.CylinderGeometry(0.05, 0.05, 1.3, 6, 6).translate(0, 0.55, 0), y => (Math.floor((y + 0.2) / 0.25) % 2 ? 0x1b1f2e : 0xff6a12));
+/** A race gate: two poles and a panel between them, red or blue. */
+const GATE_GEO = {
+  red: paint(mergeKit([new THREE.CylinderGeometry(0.04, 0.04, 2.1, 6).translate(-0.5, 0.95, 0), new THREE.CylinderGeometry(0.04, 0.04, 2.1, 6).translate(0.5, 0.95, 0), new THREE.BoxGeometry(1, 0.8, 0.03).translate(0, 1.5, 0)]), y => (y > 1.08 && y < 1.92 ? 0xe2262e : 0x2a2f45)),
+  blue: paint(mergeKit([new THREE.CylinderGeometry(0.04, 0.04, 2.1, 6).translate(-0.5, 0.95, 0), new THREE.CylinderGeometry(0.04, 0.04, 2.1, 6).translate(0.5, 0.95, 0), new THREE.BoxGeometry(1, 0.8, 0.03).translate(0, 1.5, 0)]), y => (y > 1.08 && y < 1.92 ? 0x1f62e8 : 0x2a2f45)),
+};
+const FENCE_POST = paint(new THREE.CylinderGeometry(0.05, 0.05, 1.15, 5).translate(0, 0.45, 0), () => 0x5a4a3a);
+/** Join a few simple shapes into one (position, normal and index only). */
+function mergeKit(list: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const pos: number[] = [], nor: number[] = [], idx: number[] = [];
+  for (const geo of list) {
+    const base = pos.length / 3, p = geo.getAttribute('position'), n = geo.getAttribute('normal'), ix = geo.getIndex()!;
+    for (let i = 0; i < p.count; i++) { pos.push(p.getX(i), p.getY(i), p.getZ(i)); nor.push(n.getX(i), n.getY(i), n.getZ(i)); }
+    for (let i = 0; i < ix.count; i++) idx.push(base + ix.getX(i));
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setIndex(idx);
+  return g;
+}
+
 export class SlopeView {
   readonly group = new THREE.Group();
   private built: Built[] = [];
@@ -117,10 +211,15 @@ export class SlopeView {
   private chequerMat = new THREE.MeshLambertMaterial({ map: chequerTexture(), polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   /** Shadows from the scenery (High graphics). */
   shadows = true;
+  private laneMat: THREE.MeshLambertMaterial;
+  private fenceMat = new THREE.MeshLambertMaterial({ map: fenceTexture(), alphaTest: 0.5, side: THREE.DoubleSide });
   /** How many segments are built (for tests). */
   get count(): number { return this.built.length; }
 
-  constructor(private mats: Materials, private assets: Assets) {}
+  constructor(private mats: Materials, private assets: Assets) {
+    const t = laneTextures();
+    this.laneMat = new THREE.MeshLambertMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.6, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  }
 
   sync(world: World): void {
     const chunks = world.path.chunks;
@@ -209,6 +308,47 @@ export class SlopeView {
       meshes.push(m);
     }
 
+    // ---- the lane markings over the run (0.3.0), unless it is the flat at base camp
+    if (ch.feature !== 'runout') {
+      const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+      for (let r = 0; r <= rows; r++) {
+        const s = ch.s0 + r * ROW;
+        for (const x of [-LANE_HALF, LANE_HALF]) {
+          poseIn(ch, s, x, 0.015, v);
+          pos.push(v.x, v.y, v.z);
+          uv.push(x < 0 ? 0 : 1, s / LANE_REPEAT);
+        }
+      }
+      for (let r = 0; r < rows; r++) { const a = r * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
+      const lanes = new THREE.Mesh(g, this.laneMat);
+      lanes.renderOrder = 1; lanes.receiveShadow = true;
+      meshes.push(lanes);
+      // orange snow fences along both outer edges, in sections with gaps
+      const fp: number[] = [], fu: number[] = [], fi: number[] = [];
+      const FX = S.piste + 0.4;
+      for (let s = ch.s0 + 1; s < ch.s0 + L - 1; s += 9) for (const side of [-1, 1]) {
+        const s1 = Math.min(s + 6.5, ch.s0 + L - 0.5), base = fp.length / 3;
+        for (const [ss, u] of [[s, 0], [s1, (s1 - s) / 1.6]] as const) for (const [y, vv] of [[0, 0], [0.95, 1]] as const) {
+          poseIn(ch, ss, side * FX, snowHeight(ss, side * FX) + y - 0.05, v);
+          fp.push(v.x, v.y, v.z); fu.push(u, vv);
+        }
+        fi.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      }
+      if (fp.length) {
+        const fg = new THREE.BufferGeometry();
+        fg.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3));
+        fg.setAttribute('uv', new THREE.Float32BufferAttribute(fu, 2));
+        fg.setIndex(fi); fg.computeVertexNormals(); fg.computeBoundingSphere();
+        const fence = new THREE.Mesh(fg, this.fenceMat);
+        fence.receiveShadow = true;
+        meshes.push(fence);
+      }
+    }
+
     // ---- scenery
     const decor = this.decorate(ch, world);
     let decorMesh: THREE.Mesh | null = null;
@@ -262,6 +402,27 @@ export class SlopeView {
     const [a, b] = along();
     const late = ch.feature === 'finish' || ch.feature === 'runout';
     const nearCamp = late || (ch.zone === 'forest' && world.finishS < Infinity);
+
+    // ---- 0.3.0: marker poles down both edges of the run every 10 m, fence posts, and a pair of race gates
+    // (red on the left, blue on the right) every 40 m
+    if (!late) {
+      const kit = (geo: THREE.BufferGeometry, s: number, x: number) => {
+        const head = poseIn(ch, s, x, snowHeight(s, x) - 0.12, v);
+        q.setFromAxisAngle(up, -head); sc.setScalar(1);
+        m.compose(v, q, sc);
+        merge.add(geo, m);
+      };
+      for (let s = ch.s0 + 5; s < ch.s0 + L; s += 10) {
+        const gate = Math.round(s - ch.s0 - 5) === 20;
+        for (const side of [-1, 1]) {
+          if (gate) kit(side < 0 ? GATE_GEO.red : GATE_GEO.blue, s, side * (S.piste - 0.35));
+          else kit(POLE_GEO, s, side * (S.piste - 0.9));
+        }
+      }
+      for (let s = ch.s0 + 1; s < ch.s0 + L - 1; s += 9) for (const side of [-1, 1]) for (const d of [0, 3.25, 6.5]) {
+        if (s + d < ch.s0 + L - 0.5) kit(FENCE_POST, s + d, side * (S.piste + 0.4));
+      }
+    }
 
     switch (ch.zone) {
       case 'summit':
