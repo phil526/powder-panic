@@ -1,0 +1,431 @@
+// Game state manager (from Rush Hour): owns the main loop and the boot / menu / playing / paused / game over /
+// level complete state machine, and wires the systems together. It is the only place that knows about every
+// system; the systems do not know about each other beyond the simulation state and the event bus.
+
+import * as THREE from 'three';
+import { AudioManager } from '../audio/AudioManager';
+import { InputManager } from '../input/InputManager';
+import { Assets } from '../render/assets';
+import { AvalancheView } from '../render/AvalancheView';
+import { BoarderView } from '../render/BoarderView';
+import { CameraController } from '../render/CameraController';
+import { Effects } from '../render/Effects';
+import { EntityViews } from '../render/EntityViews';
+import { Renderer } from '../render/Renderer';
+import { SlopeView } from '../render/SlopeView';
+import { UIManager } from '../ui/UIManager';
+import { botInput } from '../world/Bot';
+import { POWERUPS, type PowerUpId } from '../world/PowerUpManager';
+import { ZONES, type ZoneId } from '../world/SlopePath';
+import { World } from '../world/World';
+import { CFG } from './config';
+import { EventBus } from './events';
+import { PerformanceManager } from './PerformanceManager';
+import { clamp } from './rng';
+import { SaveSystem } from './SaveSystem';
+import { EMPTY_INPUT, type GameState, type InputFrame, type Pose, type Quality } from './types';
+
+export interface GameOptions {
+  test: boolean;        // expose hooks, no adaptive resolution
+  bot: boolean;         // the scripted rider plays
+  seed: number | null;  // fixed run
+  autostart: boolean;
+  quality: Quality | null;
+  fps: boolean;
+  tv?: boolean;         // the television layout, as on an Xbox
+  zone?: string;        // start in this part of the mountain (`?zone=forest`), for testing
+  score?: number;       // start a run with this score already (`?score=48000`), to test the finish
+}
+
+/** What each part of the mountain says as she rides into it. */
+const TAGLINES: Record<ZoneId, string> = {
+  summit: 'The top of the world',
+  icefall: 'Mind the cracks',
+  snowfield: 'Halfway down',
+  forest: 'Base camp is near',
+};
+
+const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
+const MAX_STEP = 1 / 60 + 1e-4;
+
+export class GameStateManager {
+  state: GameState = 'boot';
+  readonly events = new EventBus();
+  readonly world = new World(this.events);
+  readonly save = new SaveSystem();
+  readonly audio = new AudioManager();
+  readonly renderer: Renderer;
+  readonly input: InputManager;
+  readonly ui: UIManager;
+  readonly assets = new Assets();
+  readonly perf: PerformanceManager;
+  readonly camera: CameraController;
+  private slope!: SlopeView;
+  private entities!: EntityViews;
+  private boarder!: BoarderView;
+  private avalanche!: AvalancheView;
+  private effects = new Effects();
+  private frameInput: InputFrame = { ...EMPTY_INPUT };
+  private focus = new THREE.Vector3();
+  private lastTime = 0;
+  private clock = 0;          // seconds of rendered time (keeps running while paused for menu motion)
+  private runSeed = 1;
+  private runs = 0;
+  private sprayAcc = 0;
+  private overAt = 0;
+  frames = 0;
+  lastError = '';
+  /** Running in a console's browser on a television. */
+  tv = false;
+
+  constructor(private host: HTMLElement, private opts: GameOptions) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'game';
+    host.appendChild(canvas);
+
+    this.save.load();
+    this.renderer = new Renderer(canvas);
+    this.camera = new CameraController(this.renderer.camera);
+    this.perf = new PerformanceManager(this.renderer);
+    this.perf.adaptive = !opts.test;
+
+    this.input = new InputManager(host);
+    this.input.onFirstGesture = () => this.audio.unlock();
+    // a console's browser may not let sound start on the first controller press: try again on each, except while paused
+    this.input.onGesture = () => { if (this.state !== 'paused') this.audio.resume(); };
+    this.input.onPause = () => this.togglePause();
+    this.input.onPadNav = dir => this.ui.padNav(dir);
+    this.input.onPadScroll = px => this.ui.padScroll(px);
+    this.input.onDevice = () => this.ui.deviceChanged();
+
+    this.ui = new UIManager(host, this.save, this.input, {
+      play: () => this.startRun(),
+      resume: () => this.resume(),
+      restart: () => this.startRun(),
+      toMenu: () => this.toMenu(),
+      pause: () => this.pause(),
+      applySettings: () => this.applySettings(),
+      resetProgress: () => { this.save.reset(); },
+      click: () => { this.audio.unlock(); this.audio.click(); },
+      tick: () => this.audio.tick(),
+      logoIn: () => this.audio.logoSting(),
+    });
+    this.ui.showFps = opts.fps;
+    // a console's browser on a television: a bigger interface kept inside the screen's safe area, a picture of
+    // at most 1080 lines, and a tip about the controller. `?tv` forces it for testing.
+    this.tv = !!opts.tv || /Xbox/i.test(navigator.userAgent);
+    if (this.tv) {
+      this.renderer.maxLines = 1080;
+      this.renderer.setQuality(this.renderer.quality);
+      this.ui.setTv(true);
+      this.guardBack();
+    }
+
+    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('orientationchange', () => this.resize());
+    if ('ResizeObserver' in window) new ResizeObserver(() => this.resize()).observe(host);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.pause(); });
+    window.addEventListener('blur', () => this.pause());
+    // Enter starts or restarts from the keyboard
+    window.addEventListener('keydown', e => {
+      if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return;
+      if (e.defaultPrevented || this.input.captureKey || this.input.typing || this.ui.panelOpen || this.input.padJustActed) return;
+      if (this.state === 'menu' || ((this.state === 'gameover' || this.state === 'complete') && performance.now() - this.overAt > 600)) { e.preventDefault(); this.audio.unlock(); this.audio.click(); this.startRun(); }
+      else if (this.state === 'paused') { e.preventDefault(); this.resume(); }
+    });
+  }
+
+  /** Load the art and models, build the scene, then show the title screen. */
+  async boot(): Promise<void> {
+    this.resize();
+    await this.assets.load();
+    this.renderer.build(this.assets.art);
+    const m = this.renderer.materials;
+    this.slope = new SlopeView(m, this.assets);
+    this.entities = new EntityViews(m, this.assets);
+    this.boarder = new BoarderView(this.assets, m);
+    this.avalanche = new AvalancheView(this.assets.art);
+    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group);
+    this.wireEvents();
+    this.applySettings();
+    this.world.reset(this.opts.seed ?? 7, 'attract', 'summit');
+    this.state = 'menu';
+    this.camera.menuMode = true;
+    this.boarder.menu = true;
+    this.ui.show('menu');
+    this.lastTime = performance.now();
+    requestAnimationFrame(now => this.loop(now));
+    if (this.opts.autostart) this.startRun();
+  }
+
+  // ------------------------------------------------------------------ states
+  startRun(): void {
+    this.runs++;
+    this.runSeed = this.opts.seed ?? ((Date.now() ^ (this.runs * 7919)) >>> 0) % 1000000 + 1;
+    const zone = this.opts.zone && this.opts.zone in ZONES ? this.opts.zone as ZoneId : null;
+    this.world.reset(this.runSeed, 'run', zone);
+    if (this.opts.score) this.world.score.score = this.opts.score;
+    this.boarder.reset();
+    this.boarder.menu = false;
+    this.camera.menuMode = false;
+    this.input.clear();
+    this.input.enabled = true;
+    this.state = 'playing';
+    this.ui.startRun();
+    this.ui.show('playing');
+    this.audio.resume();
+    this.audio.dropIn();
+    this.ui.banner(ZONES[this.world.zone].name, TAGLINES[this.world.zone]);
+  }
+
+  pause(): void {
+    if (this.state !== 'playing') return;
+    this.state = 'paused';
+    this.input.enabled = false;
+    this.input.clear();
+    this.ui.show('paused');
+    this.audio.suspend();
+  }
+
+  resume(): void {
+    if (this.state !== 'paused') return;
+    this.state = 'playing';
+    this.input.clear();
+    this.input.enabled = true;
+    this.ui.show('playing');
+    this.audio.resume();
+    this.lastTime = performance.now();
+  }
+
+  togglePause(): void {
+    if (this.ui.panelOpen) { this.ui.closePanel(); return; }
+    if (this.state === 'playing') this.pause();
+    else if (this.state === 'paused') this.resume();
+  }
+
+  toMenu(): void {
+    this.input.enabled = false;
+    this.world.reset(this.opts.seed ?? 7, 'attract', 'summit');
+    this.boarder.reset();
+    this.boarder.menu = true;
+    this.camera.menuMode = true;
+    this.state = 'menu';
+    this.ui.show('menu');
+    this.audio.resume();
+  }
+
+  /** The run is over: down (`completed` false) or over the line at base camp. */
+  private endRun(completed: boolean, caught = false): void {
+    const sc = this.world.score;
+    const result = {
+      score: Math.floor(sc.score), distance: Math.floor(sc.distance), coins: sc.coins, tricks: sc.tricks, multiplier: sc.bestMultiplier,
+      topSpeed: sc.topSpeed, smashes: sc.smashes, completed, time: this.world.runTime, caught,
+    };
+    const rank = this.save.rankFor(result.score);
+    const entry = rank ? this.save.addScore(this.save.data.settings.name || 'AAA', result) : null;
+    const records = this.save.recordRun(result);
+    this.input.enabled = false;
+    this.state = completed ? 'complete' : 'gameover';
+    this.overAt = performance.now();
+    this.ui.gameOver(result, records, entry ? { rank, entry } : null);
+    this.ui.show('gameover');
+    this.state = completed ? 'complete' : 'gameover';
+    if (rank || (records.newBestScore && this.save.data.totals.runs > 1)) this.audio.newBest();
+  }
+
+  applySettings(): void {
+    const s = this.save.data.settings;
+    this.audio.setEnabled(s.sound);
+    this.audio.musicOn = s.music;
+    this.audio.musicQuiet = s.musicQuiet;
+    this.camera.tremble = s.speedFx;
+    this.ui.setSpeedFx(s.speedFx);
+    this.input.bindings = s.bindings;
+    this.input.swipeSensitivity = s.swipe;
+    const mobile = matchMedia('(pointer: coarse)').matches;
+    // the Xbox One generation is far weaker than its browser's name suggests: Auto starts it on Low
+    const old = /Xbox One/i.test(navigator.userAgent);
+    const q: Quality = this.opts.quality ?? (s.quality === 'auto' ? (old ? 'low' : mobile && !this.tv ? 'medium' : 'high') : s.quality);
+    if (q !== this.renderer.quality) this.renderer.setQuality(q);
+    const shadows = q === 'high';
+    if (this.slope) this.slope.shadows = shadows;
+    if (this.entities && this.entities.shadows !== shadows) this.entities.setShadows(shadows);
+    // fewer falling flakes on the weakest machines
+    this.effects.enabled = true;
+  }
+
+  private resize(): void {
+    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
+    this.renderer.resize(w, h);
+  }
+
+  // ------------------------------------------------------------------ events
+  private wireEvents(): void {
+    const ev = this.events, a = this.audio, fx = this.effects, w = this.world;
+    const at = (s: number, x: number, y: number) => w.path.pose(s, x, y, pose);
+    const buzz = (ms: number) => { try { navigator.vibrate?.(ms); } catch { /* not supported */ } };
+
+    ev.on('coin', e => { a.coin(e.streak); at(e.s, e.x, e.y); fx.stars3(pose.x, pose.y, pose.z, 3, 2); });
+    ev.on('jump', e => { a.jump(e.ramp); if (e.ramp) a.flip(); this.ui.noteAction('jump'); const p = w.player; at(p.s, p.x, 0.1); fx.snow(pose.x, pose.y, pose.z, 10, 2.2, 2.2, 0.5); });
+    ev.on('land', e => {
+      a.land(e.hard);
+      const p = w.player; at(p.s, p.x, 0.1);
+      fx.snow(pose.x, pose.y, pose.z, e.hard ? 26 : 14, e.hard ? 4 : 2.8, 2.4, 0.6);
+      if (e.hard) this.camera.jolt(0.18);
+    });
+    ev.on('laneChange', e => {
+      a.lane(); this.ui.noteAction('lane');
+      // a fan of snow off the edge as she carves across
+      const p = w.player; at(p.s, p.x - e.dir * 0.4, 0.1);
+      fx.snow(pose.x, pose.y, pose.z, 12, 2.6, 2.4, 0.55);
+    });
+    ev.on('crouch', () => { a.crouch(); this.ui.noteAction('crouch'); });
+    ev.on('hit', e => {
+      a.hit(); this.camera.jolt(0.35); this.ui.hurt(); buzz(70);
+      const p = w.player; at(p.s + 0.8, p.x, 0.9);
+      fx.snow(pose.x, pose.y, pose.z, 30, 5, 3.5, 0.7);
+      fx.stars3(pose.x, pose.y + 0.6, pose.z, 5, 2.6);
+      if (e.hearts > 0) this.ui.popup(e.hearts === 1 ? 'Last chance!' : 'Ouch!', 'bad');
+    });
+    ev.on('crash', e => {
+      if (e.kind === 'avalanche') { a.buried(); this.camera.jolt(0.6); buzz(300); }
+      else { a.crash(); this.camera.jolt(0.5); buzz(180); }
+      const p = w.player; at(p.s, p.x, 0.5);
+      fx.snow(pose.x, pose.y, pose.z, 60, 6, 4, 1.0);
+    });
+    ev.on('trick', e => { a.trick(e.points); const p = w.player; at(p.s, p.x, p.y + 1); fx.stars3(pose.x, pose.y, pose.z, 6, 2.8); });
+    ev.on('trickFail', () => { a.trickFail(); this.ui.popup('Trick missed', 'bad'); });
+    ev.on('nearMiss', () => a.nearMiss());
+    ev.on('cleanHop', () => a.cleanHop());
+    ev.on('combo', e => { if (e.multiplier > 1) a.combo(e.multiplier); });
+    ev.on('comboLost', () => a.comboLost());
+    ev.on('powder', e => {
+      a.powder();
+      at(e.s, e.x, 0.2);
+      fx.snow(pose.x, pose.y, pose.z, 34, 3.6, 4.2, 0.9);
+    });
+    ev.on('popup', e => this.ui.popup(e.text, e.tone));
+    ev.on('powerup', e => {
+      a.powerup(e.kind); buzz(40);
+      this.camera.jolt(e.kind === 'rush' ? 0.3 : 0.12);
+      const p = w.player; at(p.s, p.x, p.y + 1);
+      fx.stars3(pose.x, pose.y, pose.z, 12, 3.4, POWERUPS[e.kind as PowerUpId].colour);
+    });
+    ev.on('powerupEnd', e => a.powerupEnd(e.kind));
+    ev.on('smash', e => {
+      a.smash(); this.camera.jolt(0.32); buzz(50);
+      at(e.s, e.x, e.y);
+      fx.snow(pose.x, pose.y, pose.z, 36, 7, 5, 0.8);
+      fx.stars3(pose.x, pose.y, pose.z, 6, 3.2);
+    });
+    ev.on('shieldBreak', () => {
+      a.shieldBreak(); this.camera.jolt(0.3); buzz(60);
+      const p = w.player; at(p.s, p.x, p.y + 1);
+      fx.stars3(pose.x, pose.y, pose.z, 10, 3.6, POWERUPS.shield.colour);
+    });
+    ev.on('whoosh', e => a.whoosh(e.big));
+    ev.on('yak', () => a.yak());
+    ev.on('heart', () => { a.cleanHop(); this.ui.popup('New stretch: +1 heart', 'good'); });
+    ev.on('surge', () => { a.surge(); this.camera.jolt(0.25); buzz(120); });
+    ev.on('caught', () => { this.ui.popup('The avalanche got you!', 'bad'); });
+    ev.on('zone', e => {
+      if (this.state !== 'playing') return;
+      this.ui.banner(e.name, TAGLINES[e.id as ZoneId] ?? '');
+      a.arrive();
+    });
+    ev.on('homeStretch', () => { this.ui.banner('Base camp ahead', 'Bring it home!'); a.arrive(); });
+    ev.on('finish', () => {
+      a.finish(); buzz(200);
+      const p = w.player; at(p.s + 2, 0, 3);
+      fx.stars3(pose.x, pose.y, pose.z, 30, 5);
+      setTimeout(() => { if (this.state === 'playing' && w.mode === 'won') this.endRun(true); }, 2600);
+    });
+    ev.on('runEnd', e => this.endRun(false, e.caught));
+  }
+
+  // ------------------------------------------------------------------ loop
+  private loop(now: number): void {
+    requestAnimationFrame(t => this.loop(t));
+    try { this.tick(now); }
+    catch (err) {
+      // never let one bad frame freeze the game silently
+      const msg = String((err as Error)?.stack ?? err);
+      if (msg !== this.lastError) { this.lastError = msg; console.error(err); }
+    }
+  }
+
+  /**
+   * In Edge on Xbox the B button means "back" until the player chooses "Use game controls", and going back would
+   * leave the game. One extra history entry absorbs it: the page stays, and B closes a panel or pauses instead.
+   */
+  private guardBack(): void {
+    try {
+      history.pushState({ powderPanic: 1 }, '');
+      window.addEventListener('popstate', () => {
+        try { history.pushState({ powderPanic: 1 }, ''); } catch { /* not allowed here: nothing to guard */ }
+        if (this.state === 'playing') this.pause(); else this.ui.padNav('back');
+      });
+    } catch { /* a sandboxed page cannot touch history */ }
+  }
+
+  private tick(now: number): void {
+    this.input.pollPad(now);
+    const real = clamp((now - this.lastTime) / 1000, 0, 0.1);
+    this.lastTime = now;
+    this.clock += real;
+    const w = this.world, p = w.player;
+
+    if (this.state !== 'paused' && this.state !== 'boot') {
+      const steps = Math.max(1, Math.ceil(real / MAX_STEP));
+      const dt = real / steps;
+      for (let i = 0; i < steps; i++) {
+        let inp: InputFrame = EMPTY_INPUT;
+        if (this.state === 'playing') {
+          inp = this.input.frame(this.frameInput);
+          if (this.opts.bot) inp = botInput(w, this.frameInput);
+        }
+        w.step(dt, inp);
+      }
+
+      // ---- views follow the simulation
+      this.slope.sync(w);
+      this.entities.sync(w, this.clock);
+      w.path.pose(p.s, p.x, 0, pose);
+      const turbo = w.powerups.has('rush') && p.alive;
+      this.boarder.update(p, pose, w.path.gradeAt(p.s), real, this.clock, w.powerups.has('shield'), turbo);
+      this.focus.set(pose.x, pose.y, pose.z);
+      const fwdX = Math.sin(pose.heading), fwdZ = -Math.cos(pose.heading);
+      // snow off the board's edge while she rides, more when she is fast, carving or on turbo wax
+      const riding = (this.state === 'playing' || this.state === 'menu') && p.alive && p.grounded && p.speed > 4;
+      if (riding) {
+        this.sprayAcc += real * (10 + p.speed * 0.9 + Math.abs(p.vx) * 6 + (turbo ? 30 : 0));
+        while (this.sprayAcc >= 1) {
+          this.sprayAcc -= 1;
+          w.path.pose(p.s - 0.6, p.x + (Math.random() - 0.5) * 0.6, 0.12, pose);
+          this.effects.snow(pose.x, pose.y, pose.z, 1, 1.4, 1.7, 0.5, -fwdX * p.speed * 0.15, -fwdZ * p.speed * 0.15);
+        }
+      }
+      if (turbo && Math.random() < 0.5) { w.path.pose(p.s - 0.8, p.x, 0.5, pose); this.effects.stars3(pose.x, pose.y, pose.z, 1, 1.2, 0xffb24a); }
+      // the avalanche: heavier snow in the air, the roar, a shake when it is right behind
+      const close = w.mode === 'run' ? clamp(1 - w.gap / (CFG.avalanche.rest * 1.4), 0, 1) : this.state === 'menu' ? 0.35 : 0;
+      this.effects.snowfall = 0.3 + close * 0.7;
+      if (w.mode === 'run' && p.alive && w.gap < CFG.avalanche.warn) this.camera.jolt(0.012 * (1 - w.gap / CFG.avalanche.warn));
+      this.avalanche.update(w, this.clock);
+      this.camera.update(real, w, this.clock);
+      const cam = this.renderer.camera.position;
+      this.effects.update(real, cam, fwdX, fwdZ, p.speed);
+      this.renderer.update(this.focus);
+      if (this.state === 'playing' || this.state === 'gameover' || this.state === 'complete') this.ui.update(w);
+      const speedT = clamp((p.speed - 6) / (CFG.speed.max - 6), 0, 1);
+      this.audio.update(speedT, p.grounded, this.state === 'playing' && p.alive, turbo);
+      this.audio.setRumble(this.state === 'playing' ? close : this.state === 'menu' ? 0.25 : 0);
+    }
+
+    this.renderer.render();
+    this.frames++;
+    this.perf.frame(real);
+    if (this.opts.fps && this.frames % 20 === 0) {
+      this.ui.setFps(`${this.perf.fps} fps  ${this.perf.frameMs.toFixed(1)} ms\n${this.perf.drawCalls} calls  ${(this.perf.triangles / 1000).toFixed(0)}k tris  x${this.renderer.pixelRatio.toFixed(2)}`);
+    }
+  }
+}

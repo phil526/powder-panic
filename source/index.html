@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b3a7a">
+<title>Powder Panic</title>
+<style>html,body{margin:0;height:100%;background:#0b3a7a}#preboot{position:fixed;inset:0;z-index:10;display:grid;place-items:center;padding:24px;text-align:center;background:#0b3a7a;color:#fff;font:700 18px/1.5 "Segoe UI",system-ui,sans-serif;letter-spacing:.06em}#preboot small{display:block;margin-top:10px;font-weight:600;font-size:13px;letter-spacing:0;opacity:.75}</style>
+</head>
+<body>
+<div id="app"></div>
+<!--preboot-->
+<div id="preboot"><div>LOADING POWDER PANIC…<small>The whole game is one large page, so this can take a little while the first time.</small></div></div>
+<script>
+// Shown from the first moment, before the game's own script (large) has been read, so that the page is never
+// blank. If the game cannot start, the reason is written here instead of leaving an empty screen.
+(function () {
+  var box = document.getElementById('preboot');
+  function say(text) { if (box && box.parentNode) box.firstElementChild.innerHTML = 'POWDER PANIC COULD NOT START<small>' + String(text).replace(/[<&]/g, ' ') + '<br>Please tell Philip what this says, and which device and browser it is.</small>'; }
+  window.addEventListener('error', function (e) { say(e.message || 'A script on this page failed to load.'); });
+  window.addEventListener('unhandledrejection', function (e) { say((e.reason && e.reason.message) || e.reason || 'Something failed while loading.'); });
+})();
+</script>
+<script nomodule>document.getElementById('preboot').firstElementChild.innerHTML = 'POWDER PANIC NEEDS A NEWER BROWSER<small>This browser cannot run the game. Please update it, or try another one.</small>';</script>
+<!--/preboot-->
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
