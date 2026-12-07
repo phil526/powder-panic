@@ -13,7 +13,8 @@ import { Rng, clamp, damp } from '../core/rng';
 import type { World } from '../world/World';
 import type { Effects } from './Effects';
 import { snowHeight } from './SlopeView';
-import type { Art } from './assets';
+import type { Art, Assets } from './assets';
+import { cloudMaterial } from './EntityViews';
 
 const pose = { x: 0, y: 0, z: 0, heading: 0 };
 /** Shows from this gap (metres) in: idea 10. */
@@ -62,14 +63,15 @@ export class WaveFX {
   private tex: THREE.Texture;
   private balls: THREE.InstancedMesh;
   private chunks: Chunk[] = [];
-  private puffs: THREE.Sprite[] = [];
+  private puffs: THREE.Object3D[] = [];
+  private solidPuffs = false;
   private rng = new Rng(5);
   private chunkAcc = 0;
   private smokeAcc = 0;
   private generation = -1;
   private m4 = new THREE.Matrix4(); private q = new THREE.Quaternion(); private v = new THREE.Vector3(); private sc = new THREE.Vector3();
 
-  constructor(art: Art) {
+  constructor(art: Art, assets?: Assets) {
     this.pos = new Float32Array(NX * NP * 3);
     const uv: number[] = [], col: number[] = [], idx: number[] = [];
     // arc length down the profile, for the texture
@@ -97,7 +99,9 @@ export class WaveFX {
     this.mesh.renderOrder = 4;
     this.group.add(this.mesh);
 
-    this.balls = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshLambertMaterial({ color: 0xf2f6ff, flatShading: true }), CHUNKS);
+    // 0.6.0: Blender lumps of snow and Blender billows when they loaded
+    const chunk = assets?.part('PP_FX_Chunk');
+    this.balls = new THREE.InstancedMesh(chunk ?? new THREE.IcosahedronGeometry(1, 1), chunk ? new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, emissive: 0x404a66, emissiveIntensity: 0.4 }) : new THREE.MeshLambertMaterial({ color: 0xf2f6ff, flatShading: true }), CHUNKS);
     this.balls.frustumCulled = false;
     this.balls.count = 0;
     this.group.add(this.balls);
@@ -106,7 +110,17 @@ export class WaveFX {
     if (art.avalanche) { ptex.image = art.avalanche; ptex.needsUpdate = true; }
     ptex.colorSpace = THREE.SRGBColorSpace;
     const pmat = new THREE.SpriteMaterial({ map: ptex, transparent: true, depthWrite: false, fog: false, opacity: 0.95 });
-    if (art.avalanche) for (let i = 0; i < PUFFS; i++) {
+    const clouds = ['PP_Cloud_A', 'PP_Cloud_B', 'PP_Cloud_C'].map(n => assets?.part(n) ?? null);
+    if (clouds.every(c => c)) {
+      this.solidPuffs = true;
+      const cmat = cloudMaterial();
+      cmat.fog = false;
+      for (let i = 0; i < PUFFS; i++) {
+        const m = new THREE.Mesh(clouds[i % 3]!, cmat);
+        m.frustumCulled = false;
+        this.group.add(m); this.puffs.push(m);
+      }
+    } else if (art.avalanche) for (let i = 0; i < PUFFS; i++) {
       const sp = new THREE.Sprite(pmat);
       sp.center.set(0.5, 0.12);
       sp.renderOrder = 5;
@@ -181,7 +195,12 @@ export class WaveFX {
         if (sh < 0.35) { sp.visible = false; continue; }
         path.pose(s, x, base + snowHeight(s, x), pose);
         sp.position.set(pose.x, pose.y, pose.z);
-        sp.scale.set(H * (2.3 + lookBack * 1.2) * sw, sh, 1);
+        if (this.solidPuffs) {
+          // the Blender billow stands on its foot (the sprite's foot was 12% up)
+          sp.position.y -= sh * 0.12;
+          sp.rotation.set(0, -pose.heading + (i % 2 ? Math.PI : 0), 0);
+          sp.scale.set(H * (2.3 + lookBack * 1.2) * sw, sh, H * 1.1);
+        } else sp.scale.set(H * (2.3 + lookBack * 1.2) * sw, sh, 1);
       }
 
       // powder smoking off the lip and blown ahead (part of the breaking curl)

@@ -6,9 +6,10 @@
 import * as THREE from 'three';
 import { CFG } from '../core/config';
 import type { World } from '../world/World';
-import type { Art } from './assets';
+import type { Art, Assets } from './assets';
+import { cloudMaterial } from './EntityViews';
 
-interface Layer { mesh: THREE.Mesh; back: number; x: number; w: number; h: number; phase: number; }
+interface Layer { mesh: THREE.Mesh; back: number; x: number; w: number; h: number; phase: number; d: number; turn: number; }
 const pose = { x: 0, y: 0, z: 0, heading: 0 };
 
 export class AvalancheView {
@@ -17,7 +18,7 @@ export class AvalancheView {
   /** The solid body of snow behind the cloud, so nothing behind it shows through. */
   private body: THREE.Mesh;
 
-  constructor(art: Art) {
+  constructor(art: Art, assets?: Assets) {
     const tex = new THREE.Texture();
     if (art.avalanche) { tex.image = art.avalanche; tex.needsUpdate = true; }
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -30,12 +31,17 @@ export class AvalancheView {
       [8, -30, 52, 15], [8, 24, 52, 15],
       [2, -50, 40, 11], [2, -12, 40, 11.5], [2, 26, 40, 11], [2, 58, 40, 10],
     ];
+    // 0.6.0 (Philip: "Make all the assets 3D in Blender"): the billows are Blender clouds of snow balls when they loaded
+    const clouds = ['PP_Cloud_WideA', 'PP_Cloud_WideB'].map(n => assets?.part(n) ?? null);
+    const solid = clouds.every(c => c);
+    const cmat = cloudMaterial();
     spec.forEach(([back, x, w, h], i) => {
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), mat);
-      mesh.renderOrder = 3 + i;
-      mesh.frustumCulled = false;
+      const mesh = solid ? new THREE.Mesh(clouds[i % 2]!, cmat) : new THREE.Mesh(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), mat);
+      if (!solid) mesh.renderOrder = 3 + i;
+      // the Blender billows are solid: skip the ones out of view (the painted cards always drew)
+      mesh.frustumCulled = solid;
       this.group.add(mesh);
-      this.layers.push({ mesh, back, x, w, h, phase: i * 1.7 });
+      this.layers.push({ mesh, back, x, w, h, phase: i * 1.7, d: solid ? 0.2 : 0, turn: solid && i % 2 ? Math.PI : 0 });
     });
     this.body = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0.5), new THREE.MeshBasicMaterial({ color: 0xe4edfc }));
     this.group.add(this.body);
@@ -54,10 +60,10 @@ export class AvalancheView {
       const m = L.mesh;
       m.visible = s < hideFrom;
       m.position.set(pose.x, pose.y, pose.z);
-      m.rotation.set(0, -pose.heading + Math.sin(time * 0.6 + L.phase) * 0.06, 0);
+      m.rotation.set(0, -pose.heading + L.turn + Math.sin(time * 0.6 + L.phase) * 0.06, 0);
       // the cloud billows: it swells and sinks, more while it surges
       const swell = 1 + Math.sin(time * 2.2 + L.phase) * 0.05 + surge * 0.18;
-      m.scale.set(L.w * swell, L.h * swell, 1);
+      m.scale.set(L.d ? L.w / 3 * swell : L.w * swell, L.h * swell, L.d ? L.w * L.d * swell : 1);
       m.translateX(L.x * 0.4);
     }
     // the body: from just behind the front back up the mountain
