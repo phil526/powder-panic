@@ -8,6 +8,10 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import kitUrl from '../../assets/models/pp_kit.glb?url';
 import pemaUrl from '../../assets/models/pp_pema.glb?url';
+// the coin from RUSH HOUR (Philip 7 Dec: "can we not use the same asset we used in rush hour?"): its Blender
+// pickup kit and the polished-gold matcap picture, both copied from that game
+import rhPickupsUrl from '../../assets/models/rh_kit_pickups.glb?url';
+import goldMatcapUrl from '../../assets/textures/rh_matcap_gold.jpg?url';
 import panoramaUrl from '../../assets/art/pp_art_panorama.jpg?url';
 import tilesUrl from '../../assets/art/pp_art_tiles.jpg?url';
 import avalancheUrl from '../../assets/art/pp_art_avalanche.webp?url';
@@ -41,6 +45,46 @@ export interface Art {
 }
 
 const bakeColour = new THREE.Color();
+/** What the coin's Blender materials become under the polished-gold matcap (as in RUSH HOUR). */
+const COIN_TINTS: Record<string, number> = { LDN_MAT_CoinGold: 0xffe2a0, LDN_MAT_CoinGoldDeep: 0xf2b45a, LDN_MAT_CoinGoldPale: 0xfff3c4 };
+
+/** One object of a GLB baked to vertex colours, each material swapped for its tint. */
+function bakeTinted(gltf: GLTF, name: string, tints: Record<string, number>): THREE.BufferGeometry | null {
+  const root = gltf.scene.getObjectByName(name);
+  if (!root) return null;
+  gltf.scene.updateWorldMatrix(true, true);
+  const inverse = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const pos: number[] = [], nor: number[] = [], col: number[] = [], idx: number[] = [];
+  const v = new THREE.Vector3(), n3 = new THREE.Matrix3(), m4 = new THREE.Matrix4();
+  root.traverse(o => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const g = mesh.geometry, p = g.getAttribute('position'), n = g.getAttribute('normal');
+    if (!p || !n) return;
+    const m = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+    const t = tints[m.name];
+    if (t !== undefined) bakeColour.set(t); else bakeColour.copy(m.color);
+    m4.multiplyMatrices(inverse, mesh.matrixWorld);
+    n3.getNormalMatrix(m4);
+    const base = pos.length / 3;
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i).applyMatrix4(m4); pos.push(v.x, v.y, v.z);
+      v.fromBufferAttribute(n, i).applyMatrix3(n3).normalize(); nor.push(v.x, v.y, v.z);
+      col.push(bakeColour.r, bakeColour.g, bakeColour.b);
+    }
+    const index = g.getIndex();
+    if (index) for (let i = 0; i < index.count; i++) idx.push(base + index.getX(i));
+    else for (let i = 0; i < p.count; i++) idx.push(base + i);
+  });
+  if (!pos.length) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geometry.setIndex(idx);
+  geometry.computeBoundingSphere();
+  return geometry;
+}
 const bakeMatrix = new THREE.Matrix4();
 
 /** Every object of a GLB, baked to vertex colours, keyed by object name. The geometry's origin is the object's. */
@@ -90,15 +134,25 @@ export class Assets {
   readonly joints = new Map<string, THREE.Vector3>();
   art: Art = { panorama: null, tiles: null, avalanche: null };
   readonly errors: string[] = [];
+  /** RUSH HOUR's Blender coin and its polished-gold matcap (null if either failed to load). */
+  coin: { geometry: THREE.BufferGeometry; matcap: THREE.Texture } | null = null;
 
   async load(): Promise<void> {
     const loader = new GLTFLoader();
     const parse = (url: string) => fetchBytes(url).then(buf => new Promise<GLTF>((resolve, reject) => loader.parse(buf, '', resolve, reject)));
-    const [kit, pema, panorama, tiles, avalanche] = await Promise.all([
+    const [kit, pema, panorama, tiles, avalanche, pickups, gold] = await Promise.all([
       parse(kitUrl).catch(e => { this.errors.push('kit: ' + e); return null; }),
       parse(pemaUrl).catch(e => { this.errors.push('pema: ' + e); return null; }),
       loadImage(panoramaUrl), loadImage(tilesUrl), loadImage(avalancheUrl),
+      parse(rhPickupsUrl).catch(e => { this.errors.push('coin: ' + e); return null; }),
+      loadImage(goldMatcapUrl),
     ]);
+    const coinGeo = pickups ? bakeTinted(pickups, 'LDN_Pickup_Coin', COIN_TINTS) : null;
+    if (coinGeo && gold) {
+      const matcap = new THREE.Texture(gold);
+      matcap.colorSpace = THREE.SRGBColorSpace; matcap.needsUpdate = true;
+      this.coin = { geometry: coinGeo, matcap };
+    }
     this.art = { panorama, tiles, avalanche };
     for (const g of [kit, pema]) {
       if (!g) continue;
