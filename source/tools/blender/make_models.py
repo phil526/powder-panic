@@ -995,7 +995,304 @@ def make_cairn():
     return join('PP_Decor_Cairn', parts)
 
 
+# ============================================================ 0.6.0: everything else in 3D (pp_world.glb)
+# Philip 7 Dec: "Make all the assets 3D in Blender to add that look." What was still a flat picture or a code-made
+# shape becomes a Blender model here: piste poles, race gates, snow fences, the BASE CAMP banner, side slides, the
+# avalanche's billows, broken slabs and snow chunks, and the Himalaya all round the horizon. Own random streams.
+
+POLE_ORANGE = mat('PoleOrange', 0xff6a12, 0.45)
+POLE_BLACK = mat('PoleBlack', 0x1b1f2e, 0.45)
+GATE_RED = mat('GateRed', 0xe2262e, 0.6)
+GATE_BLUE = mat('GateBlue', 0x1f62e8, 0.6)
+GATE_POLE = mat('GatePole', 0x2a2f45, 0.45)
+NET = mat('Net', 0xff6a12, 0.6)
+POST = mat('Post', 0x5a4a3a, 0.85)
+BANNER_RED = mat('BannerRed', 0xd62a2a, 0.55)
+BANNER_DARK = mat('BannerDark', 0x7a1010, 0.6)
+CLOUD_TOP = mat('CloudTop', 0xffffff, 0.9)
+CLOUD_MID = mat('CloudMid', 0xe6eefc, 0.9)
+CLOUD_LOW = mat('CloudLow', 0xbfcdee, 0.9)
+SLAB_ICE = mat('SlabIce', 0x9fd0f4, 0.3)
+RANGE_SNOW = mat('RangeSnow', 0xf3f7ff, 0.9)
+RANGE_SNOW_SHADE = mat('RangeSnowShade', 0xd5e2f8, 0.9)
+RANGE_ROCK = mat('RangeRock', 0x86737a, 0.95)
+RANGE_ROCK_DARK = mat('RangeRockDark', 0x5b5068, 0.95)
+RANGE_ICE = mat('RangeIce', 0xa9dcf6, 0.4)
+FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fonts', 'InterDisplay-Black.otf')
+
+
+def lean_cyl(a, b, r, m, verts=8):
+    """A cylinder from point a to point b."""
+    a = Vector(a); b = Vector(b); d = b - a
+    o = cyl(r, d.length, (a + b) / 2, m, verts=verts, smooth=True)
+    o.rotation_mode = 'QUATERNION'
+    o.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(d.normalized())
+    apply(o)
+    return o
+
+
+def make_marker_pole():
+    """Piste marker: orange and black bands, a cap, a little snow round its foot. 1.3 m."""
+    parts = []
+    for i in range(6):
+        parts.append(cyl(0.05, 0.22, (0, 0, -0.1 + 0.22 * i + 0.11), POLE_ORANGE if i % 2 == 0 else POLE_BLACK, verts=7))
+    parts.append(ball(0.065, (0, 0, 1.24), POLE_ORANGE, scale=(1, 1, 0.7), sub=1))
+    parts.append(ball(0.22, (0, 0, 0.06), SNOW, scale=(1, 1, 0.4), sub=1))
+    return join('PP_Mark_Pole', parts)
+
+
+def make_gate(name, cloth):
+    """Race gate: two poles and a cloth panel between them that bellies in the wind."""
+    parts = []
+    for x in (-0.5, 0.5):
+        parts.append(cyl(0.04, 2.1, (x, 0, 0.95), GATE_POLE, verts=8))
+        parts.append(ball(0.055, (x, 0, 2.02), cloth, sub=2))
+        parts.append(snow_cap(0.2, (x, 0, 0.12), scale=(1, 1, 0.45), seed=int(x * 10) + 310))
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=10, y_subdivisions=6, size=1, location=(0, 0, 0))
+    o = active()
+    o.scale = (0.92, 0.8, 1); apply(o)
+    for v in o.data.vertices:
+        x, y = v.co.x, v.co.y
+        v.co = Vector((x, -math.sin((x + 0.46) / 0.92 * math.pi) * 0.07 - (y + 0.4) * 0.03, y + 1.5))
+    sol = o.modifiers.new('T', 'SOLIDIFY'); sol.thickness = 0.025
+    parts.append(finish(o, cloth, smooth=True))
+    # two stripes of white tape across the cloth
+    for z in (1.2, 1.8):
+        parts.append(box((0.92, 0.04, 0.05), (0, -0.075, z), FLAG_WHITE))
+    return join(name, parts)
+
+
+def make_fence():
+    """A 6.5 m section of orange snow fence: diamond mesh between top and bottom cords, posts at the ends and middle.
+    It runs along +Y (down the run); the game bends it over the snow."""
+    parts = []
+    L, H = 6.5, 0.95
+    for y in (0.0, 3.25, 6.5):
+        parts.append(cyl(0.05, 1.2, (0, y, 0.45), POST, verts=5, smooth=False))
+        parts.append(ball(0.16, (0, y, 0.06), SNOW, scale=(1, 1, 0.45), sub=1))
+    for z in (0.08, H):
+        parts.append(lean_cyl((0, 0, z), (0, L, z), 0.022, NET, verts=4))
+    step = 0.34
+    k = -H
+    while k < L:
+        for sgn in (1, -1):
+            # a strip across the net at 45 degrees, clipped to the section
+            y0, z0 = (k, 0.08) if sgn > 0 else (k + H, 0.08)
+            y1, z1 = (k + H - 0.08, H) if sgn > 0 else (k + 0.08, H)
+            ya, za, yb, zb = y0, z0, y1, z1
+            if ya < 0: za += (0 - ya) * (zb - za) / (yb - ya); ya = 0
+            if yb < 0: zb += (0 - yb) * (za - zb) / (ya - yb); yb = 0
+            if ya > L: za += (L - ya) * (zb - za) / (yb - ya); ya = L
+            if yb > L: zb += (L - yb) * (za - zb) / (ya - yb); yb = L
+            if abs(yb - ya) > 0.05:
+                o = lean_cyl((0, ya, za), (0, yb, zb), 0.03, NET, verts=3)
+                for v in o.data.vertices:
+                    v.co.x *= 0.35
+                parts.append(o)
+        k += step
+    return join('PP_Mark_Fence', parts)
+
+
+def make_banner():
+    """The BASE CAMP banner on the finish arch: a red board with gold trim and raised white letters, both sides."""
+    parts = [box((13.5, 0.16, 1.7), (0, 0, 0), BANNER_RED, bevel=0.04)]
+    for z in (0.78, -0.78):
+        parts.append(box((13.6, 0.2, 0.1), (0, 0, z), GOLD, bevel=0.02))
+    for x in (-6.8, 6.8):
+        parts.append(box((0.1, 0.2, 1.66), (x, 0, 0), GOLD, bevel=0.02))
+    font = bpy.data.fonts.load(FONT) if os.path.exists(FONT) else None
+    for side in (-1, 1):
+        for layer, (m, ext, off, grow) in enumerate(((BANNER_DARK, 0.04, 0.09, 0.035), (FLAG_WHITE, 0.06, 0.13, 0.0))):
+            bpy.ops.object.text_add(location=(0, 0, 0))
+            t = active()
+            t.data.body = 'BASE CAMP'
+            if font:
+                t.data.font = font
+            t.data.size = 1.25
+            t.data.align_x = 'CENTER'; t.data.align_y = 'CENTER'
+            t.data.extrude = ext
+            t.data.resolution_u = 3
+            t.data.offset = grow
+            bpy.ops.object.convert(target='MESH')
+            t = active()
+            t.rotation_euler = (math.pi / 2, 0, 0 if side < 0 else math.pi)
+            t.location = (0, side * off, -0.05)
+            apply(t)
+            bpy.ops.object.select_all(action='DESELECT'); t.select_set(True)
+            bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+            parts.append(finish(t, m, smooth=False))
+    return join('PP_Finish_Banner', parts)
+
+
+def cloud(name, seed, count=16, depth=0.5):
+    """A billow of tumbling snow, 1 wide and 1 tall, its foot at the origin: soft balls, shaded blue underneath."""
+    rr = random.Random(seed)
+    parts = []
+    for i in range(count):
+        t = i / (count - 1)
+        x = rr.uniform(-0.42, 0.42)
+        z = rr.uniform(0.12, 0.35) + (1 - abs(x) / 0.5) * rr.uniform(0.2, 0.42)
+        r = rr.uniform(0.13, 0.22) * (1.15 - z * 0.25)
+        y = rr.uniform(-depth * 0.3, depth * 0.3)
+        m = CLOUD_TOP if z > 0.5 else CLOUD_MID if z > 0.28 else CLOUD_LOW
+        parts.append(uvball(r, (x, y, z), m, scale=(1, depth / 0.5, 1), seg=10, rings=7))
+    for i in range(5):
+        x = -0.4 + i * 0.2 + rr.uniform(-0.04, 0.04)
+        parts.append(uvball(0.16, (x, 0, 0.1), CLOUD_LOW, scale=(1.2, depth / 0.5, 0.75), seg=12, rings=8))
+    return join(name, parts)
+
+
+def wide_cloud(name, seed, count=46):
+    """A long billow for the avalanche front: 3 wide, 1 tall, its foot at the origin; big rolls with small ones on top."""
+    rr = random.Random(seed)
+    parts = []
+    for i in range(count):
+        x = rr.uniform(-1.42, 1.42)
+        top = 0.55 + 0.35 * math.cos(x * 2.1 + seed) * 0.5 + 0.2
+        z = rr.uniform(0.1, top)
+        r = rr.uniform(0.1, 0.24) * (1.25 - z * 0.45)
+        y = rr.uniform(-0.18, 0.18)
+        m = CLOUD_TOP if z > 0.5 else CLOUD_MID if z > 0.26 else CLOUD_LOW
+        parts.append(uvball(r, (x, y, z), m, scale=(1, 1, 0.92), seg=9, rings=6))
+    for i in range(12):
+        x = -1.4 + i * 0.255 + rr.uniform(-0.03, 0.03)
+        parts.append(uvball(0.17, (x, 0.04, 0.09), CLOUD_LOW, scale=(1.15, 1, 0.7), seg=8, rings=5))
+    return join(name, parts)
+
+
+def make_slide_heap():
+    """Fresh snow piled where a side slide has poured onto the run: a lumpy heap, 3.4 m across, 8.4 m long, 1.3 m high."""
+    rr = random.Random(330)
+    parts = [uvball(1.0, (0, 0, 0), SNOW, scale=(1.5, 3.9, 1.0), seg=20, rings=10)]
+    for i in range(14):
+        y = rr.uniform(-3.4, 3.4); x = rr.uniform(-1.1, 1.1)
+        h = 1.0 * math.sqrt(max(0.05, 1 - (y / 4.2) ** 2 - (x / 1.7) ** 2))
+        parts.append(uvball(rr.uniform(0.35, 0.65), (x, y, h * 0.85), SNOW if i % 3 else SNOW_SHADE, scale=(1, 1.2, 0.6), seg=12, rings=8))
+    # flatten everything under the snow line
+    for o in parts:
+        for v in o.data.vertices:
+            if v.co.z < 0:
+                v.co.z = 0
+    return join('PP_Slide_Heap', parts)
+
+
+def make_slab():
+    """A slab of the bank broken away: a jagged plate of snow with an icy layer down its sides. Top at z 0."""
+    rr = random.Random(340)
+    n = 14
+    pts = []
+    for i in range(n):
+        a = i / n * math.pi * 2
+        r = rr.uniform(0.82, 1.08)
+        pts.append((math.cos(a) * 1.8 * r, math.sin(a) * 1.3 * r))
+    def plate(z0, z1, m, shrink):
+        verts = [(x * shrink, y * shrink, z0) for x, y in pts] + [(x * shrink, y * shrink, z1) for x, y in pts]
+        faces = [list(range(n))[::-1], list(range(n, 2 * n))]
+        for i in range(n):
+            j = (i + 1) % n
+            faces.append([i, j, n + j, n + i])
+        me = bpy.data.meshes.new('slab'); me.from_pydata(verts, [], faces); me.update()
+        o = bpy.data.objects.new('slab', me); bpy.context.scene.collection.objects.link(o)
+        return finish(o, m, smooth=False)
+    parts = [plate(-0.18, 0.0, SNOW, 1.0), plate(-0.36, -0.18, SNOW_SHADE, 0.97), plate(-0.55, -0.36, SLAB_ICE, 0.93)]
+    for i in range(5):
+        parts.append(ball(rr.uniform(0.18, 0.3), (rr.uniform(-1.2, 1.2), rr.uniform(-0.8, 0.8), 0.02), SNOW, scale=(1, 1, 0.5), sub=2))
+    return join('PP_FX_Slab', parts)
+
+
+def make_chunk():
+    """A lump of tumbling snow for the wave to throw (radius about 1)."""
+    o = rough_rock(1.0, (0, 0, 0), SNOW, seed=350, amount=0.22, sub=2)
+    o2 = rough_rock(0.55, (0.45, 0.2, 0.45), SNOW_SHADE, seed=351, amount=0.2, sub=1)
+    return join('PP_FX_Chunk', [o, o2])
+
+
+def make_range():
+    """The Himalaya all round the horizon: a ring 1 unit in radius (the game scales it), foothills in front, the big
+    peaks behind, snow on everything not too steep, rock on the cliffs, ice in the hollows."""
+    rr = random.Random(360)
+    NT, NR = 320, 18
+    peaks = []
+    for i in range(70):
+        peaks.append((rr.uniform(0, math.pi * 2), rr.uniform(0.0, 1.0), rr.uniform(0.06, 0.16), rr.uniform(0.04, 0.09)))
+    # a few giants (Everest's neighbours), twice round like the painting
+    for th in (0.3, 1.5, 2.6, 3.45, 4.6, 5.7):
+        peaks.append((th, rr.uniform(0.75, 1.0), rr.uniform(0.24, 0.3), rr.uniform(0.08, 0.1)))
+
+    def height(th, t):
+        h = 0.0
+        for (pt, pr, ph, pw) in peaks:
+            d = abs((th - pt + math.pi) % (math.pi * 2) - math.pi)
+            dr = (t - pr) * 0.12
+            dist = math.hypot(d, dr) / pw
+            if dist < 1.6:
+                # pyramid with a sharp top and ridges
+                ridge = 1 + 0.18 * math.cos(math.atan2(dr, d) * 3 + pt * 7)
+                h = max(h, ph * max(0.0, 1 - dist / (1.6 * ridge)) ** 1.25)
+        h *= 0.35 + 0.65 * t
+        h += 0.008 * math.sin(th * 37 + t * 9) + 0.006 * math.sin(th * 91 + 2 * t)
+        return max(0.0, h)
+
+    verts, faces = [], []
+    for i in range(NT):
+        th = i / NT * math.pi * 2
+        for j in range(NR):
+            t = j / (NR - 1)
+            r = 0.82 + 0.18 * t
+            h = height(th, t) if 0 < j < NR - 1 else 0.0
+            verts.append((math.cos(th) * r, math.sin(th) * r, h))
+    for i in range(NT):
+        i2 = (i + 1) % NT
+        for j in range(NR - 1):
+            a, b, c, d = i * NR + j, i * NR + j + 1, i2 * NR + j + 1, i2 * NR + j
+            faces.append([a, d, c, b])
+    me = bpy.data.meshes.new('range'); me.from_pydata(verts, [], faces); me.update()
+    o = bpy.data.objects.new('range', me); bpy.context.scene.collection.objects.link(o)
+    mats = [RANGE_SNOW, RANGE_SNOW_SHADE, RANGE_ROCK, RANGE_ROCK_DARK, RANGE_ICE]
+    for m in mats:
+        o.data.materials.append(m)
+    me.calc_loop_triangles() if hasattr(me, 'calc_loop_triangles') else None
+    for p in o.data.polygons:
+        c = p.center
+        # the normal relative to the ring: inward (towards the viewer) and up
+        rad = Vector((c.x, c.y, 0)).normalized()
+        n = p.normal
+        up = n.z
+        inward = -n.dot(rad)
+        hgt = c.z
+        # which way round the ring the face looks: rock shows on the faces turned one way, as on the painting
+        tang = Vector((-rad.y, rad.x, 0))
+        side = n.dot(tang)
+        streak = math.sin(c.x * 140 + c.y * 97) * math.sin(c.z * 300)
+        if hgt < 0.015:
+            idx = 1 if rr.random() < 0.5 else 0
+        elif up < 0.25 and side < -0.45 and streak > 0.1:
+            idx = 2 if streak > 0.55 else 3
+        elif hgt < 0.06 and up > 0.6 and rr.random() < 0.25:
+            idx = 4
+        else:
+            idx = 0 if side > -0.3 else 1
+        p.material_index = idx
+    for p in o.data.polygons:
+        p.use_smooth = False
+    o.name = 'PP_Range'; o.data.name = 'PP_Range'
+    return o
+
+
+def world_models():
+    return [make_marker_pole(), make_gate('PP_Mark_GateRed', GATE_RED), make_gate('PP_Mark_GateBlue', GATE_BLUE), make_fence(),
+            make_banner(), cloud('PP_Cloud_A', 370), cloud('PP_Cloud_B', 371, 18), cloud('PP_Cloud_C', 372, 14),
+            wide_cloud('PP_Cloud_WideA', 380), wide_cloud('PP_Cloud_WideB', 381),
+            make_slide_heap(), make_slab(), make_chunk(), make_range()]
+
+
 def main():
+    if '--world' in sys.argv:
+        wm = world_models()
+        export('pp_world.glb', wm)
+        if RENDER:
+            render_each([o for o in wm if o.name != 'PP_Range'], 'world_')
+        return
     if '--everest' in sys.argv:
         ev = [make_drift(), make_ladder_crossing(), make_fixed_rope(), make_oxygen(), make_high_camp(), make_cairn()]
         export('pp_everest.glb', ev)

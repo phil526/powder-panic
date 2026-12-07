@@ -6,10 +6,14 @@
 
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import kitUrl from '../../assets/models/pp_kit.glb?url';
 import pemaUrl from '../../assets/models/pp_pema.glb?url';
 // 0.4.0: the Everest route's props (crevasse ladders, fixed ropes, high camps, oxygen, cairns) and the drift rocks sit in
 import everestUrl from '../../assets/models/pp_everest.glb?url';
+// 0.6.0 (Philip 7 Dec: "Make all the assets 3D in Blender"): piste poles, gates, fences, the BASE CAMP banner,
+// side slides, the avalanche's billows, slabs, snow chunks and the mountains all round (packed with gltfpack)
+import worldUrl from '../../assets/models/pp_world.glb?url';
 // the coin from RUSH HOUR (Philip 7 Dec: "can we not use the same asset we used in rush hour?"): its Blender
 // pickup kit and the polished-gold matcap picture, both copied from that game
 import rhPickupsUrl from '../../assets/models/rh_kit_pickups.glb?url';
@@ -148,14 +152,16 @@ export class Assets {
 
   async load(): Promise<void> {
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
     const parse = (url: string) => fetchBytes(url).then(buf => new Promise<GLTF>((resolve, reject) => loader.parse(buf, '', resolve, reject)));
-    const [kit, pema, panorama, tiles, avalanche, pickups, gold, everest] = await Promise.all([
+    const [kit, pema, panorama, tiles, avalanche, pickups, gold, everest, world] = await Promise.all([
       parse(kitUrl).catch(e => { this.errors.push('kit: ' + e); return null; }),
       parse(pemaUrl).catch(e => { this.errors.push('pema: ' + e); return null; }),
       loadImage(panoramaUrl), loadImage(tilesUrl), loadImage(avalancheUrl),
       parse(rhPickupsUrl).catch(e => { this.errors.push('coin: ' + e); return null; }),
       loadImage(goldMatcapUrl),
       parse(everestUrl).catch(e => { this.errors.push('everest: ' + e); return null; }),
+      parse(worldUrl).catch(e => { this.errors.push('world: ' + e); return null; }),
     ]);
     if (pemaModelUrl) {
       const [g, img] = await Promise.all([
@@ -181,7 +187,9 @@ export class Assets {
       this.coin = { geometry: coinGeo, matcap };
     }
     this.art = { panorama, tiles, avalanche };
-    for (const g of [kit, pema, everest]) {
+    // the power-up tokens are RUSH HOUR's Blender pickups too, in 3D (their pictures stay for the HUD)
+    if (pickups) for (const [name, geo] of bakeAll(pickups)) if (name !== 'LDN_Pickup_Coin') this.parts.set(name, geo);
+    for (const g of [kit, pema, everest, world]) {
       if (!g) continue;
       for (const [name, geo] of bakeAll(g)) this.parts.set(name, geo);
       for (const child of g.scene.children) this.joints.set(child.name, child.position.clone());

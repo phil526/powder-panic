@@ -11,6 +11,8 @@ export const FOG_COLOUR = 0xdbe5fe;
 const SKY_TOP = 0x0a6cdc;
 /** How far up the panorama (0 = its foot) the mist meets the mountains. */
 export const MIST_V = 0.2;
+/** The Blender mountain ring (0.6.0): its radius in metres, and how much taller than the model it is drawn. */
+const RANGE_R = 1650, RANGE_TALL = 1.5;
 /** How far below eye level the mist line is, as a slope (0.14 is about 8 degrees down). */
 export const HORIZON_DROP = 0.14;
 // the sun: high, behind the camera and to the left, so the faces the player sees are lit and shadows fall ahead
@@ -27,6 +29,20 @@ export interface Materials {
   /** Pema (vertex colours, a little shine). */
   rider: THREE.MeshStandardMaterial;
   blob: THREE.MeshBasicMaterial;
+}
+
+/** 0.6.0: a plain sky for behind the Blender mountains: deep blue overhead, paler down to the mist (same layout as the panorama). */
+function skyTexture(): THREE.Texture {
+  const W = 64, H = 1024, horizon = Math.round(H * (1 - MIST_V));
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d')!;
+  const sky = g.createLinearGradient(0, 0, 0, horizon);
+  sky.addColorStop(0, '#0a4fb0'); sky.addColorStop(0.55, '#1f7ae6'); sky.addColorStop(0.88, '#8fbcf4'); sky.addColorStop(1, '#dbe5fe');
+  g.fillStyle = sky; g.fillRect(0, 0, W, horizon);
+  g.fillStyle = '#dbe5fe'; g.fillRect(0, horizon, W, H - horizon);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 }
 
 /** A soft round shadow, drawn once. */
@@ -87,6 +103,8 @@ export class Renderer {
   readonly sun: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
   private sky: THREE.Mesh | null = null;
+  private range: THREE.Mesh | null = null;
+  private skyClouds: THREE.Mesh[] = [];
   quality: Quality = 'medium';
   maxPixelRatio = 1.5;
   pixelRatio = 1;
@@ -164,6 +182,44 @@ export class Renderer {
     this.camera.updateProjectionMatrix();
   }
 
+  /**
+   * 0.6.0 (Philip 7 Dec: "Make all the assets 3D in Blender"): the Himalaya all round as a Blender ring of peaks
+   * instead of the painted panorama, with Blender clouds in a plain painted sky. Called once the models have loaded;
+   * without them the painted panorama stays.
+   */
+  setRange(range: THREE.BufferGeometry | null, clouds: (THREE.BufferGeometry | null)[]): void {
+    if (!range || !this.sky) return;
+    // haze: the foot of the range melts into the mist, and everything is a little paler with distance
+    const geo = range.clone(), pos = geo.getAttribute('position'), col = geo.getAttribute('color') as THREE.BufferAttribute;
+    const mist = new THREE.Color(FOG_COLOUR), c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const haze = 0.08 + 0.8 * Math.max(0, 1 - y / 0.06) ** 2;
+      c.setRGB(col.getX(i), col.getY(i), col.getZ(i)).lerp(mist, Math.min(0.95, haze));
+      col.setXYZ(i, c.r, c.g, c.b);
+    }
+    this.range = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, fog: false, emissive: 0x7a8cb8, emissiveIntensity: 0.5 }));
+    this.range.scale.set(RANGE_R, RANGE_R * RANGE_TALL, RANGE_R);
+    this.range.frustumCulled = false;
+    this.range.renderOrder = -9;
+    this.scene.add(this.range);
+    (this.sky.material as THREE.MeshBasicMaterial).map = skyTexture();
+    (this.sky.material as THREE.MeshBasicMaterial).needsUpdate = true;
+    // big fair-weather clouds drifting round the peaks
+    const cmat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: false, emissive: 0x8090b8, emissiveIntensity: 0.6 });
+    const ok = clouds.filter((g): g is THREE.BufferGeometry => !!g);
+    if (ok.length) for (let i = 0; i < 6; i++) {
+      const m = new THREE.Mesh(ok[i % ok.length], cmat);
+      const a = i / 6 * Math.PI * 2 + (i % 3) * 0.3, w = 260 + (i * 97) % 180;
+      m.userData = { a, h: 0.3 + ((i * 53) % 10) / 40 };
+      m.scale.set(w, w * 0.42, w * 0.5);
+      m.rotation.y = -a + Math.PI / 2;
+      m.renderOrder = -8;
+      this.skyClouds.push(m);
+      this.scene.add(m);
+    }
+  }
+
   /** Per-frame upkeep for things that follow the camera or the rider. `horizon` is the height the mist sits at. */
   update(focus: THREE.Vector3): void {
     const cam = this.camera.position;
@@ -172,6 +228,11 @@ export class Renderer {
       // the mist at the foot of the mountains sits a little below eye level, where the far slope fades out
       const horizon = cam.y - g.radiusTop * HORIZON_DROP;
       this.sky.position.set(cam.x, horizon + g.height * (0.5 - MIST_V), cam.z);
+    }
+    if (this.range) this.range.position.set(cam.x, cam.y - RANGE_R * HORIZON_DROP * 1.05, cam.z);
+    for (const m of this.skyClouds) {
+      const a = m.userData.a as number, R = RANGE_R * 1.08;
+      m.position.set(cam.x + Math.cos(a) * R, cam.y + R * (m.userData.h as number), cam.z + Math.sin(a) * R);
     }
     this.sun.target.position.copy(focus);
     this.sun.position.copy(focus).addScaledVector(SUN_DIR, 80);

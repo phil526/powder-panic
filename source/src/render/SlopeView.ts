@@ -215,6 +215,30 @@ const GATE_GEO = {
   blue: paint(mergeKit([new THREE.CylinderGeometry(0.04, 0.04, 2.1, 6).translate(-0.5, 0.95, 0), new THREE.CylinderGeometry(0.04, 0.04, 2.1, 6).translate(0.5, 0.95, 0), new THREE.BoxGeometry(1, 0.8, 0.03).translate(0, 1.5, 0)]), y => (y > 1.08 && y < 1.92 ? 0x1f62e8 : 0x2a2f45)),
 };
 const FENCE_POST = paint(new THREE.CylinderGeometry(0.05, 0.05, 1.15, 5).translate(0, 0.45, 0), () => 0x5a4a3a);
+const IDENTITY = new THREE.Matrix4();
+/**
+ * A copy of a Blender piece laid along the run (0.6.0): its -Z (down the run) becomes distance down the run from
+ * `s`, its X the distance across from `x`, its Y the height over the snow there. `stretch` shortens it.
+ */
+function bendAlong(geo: THREE.BufferGeometry, ch: Chunk, s: number, x: number, stretch = 1): THREE.BufferGeometry {
+  const p = geo.getAttribute('position'), n = geo.getAttribute('normal');
+  const pos = new Float32Array(p.count * 3), nor = new Float32Array(p.count * 3), w = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    const ss = s - p.getZ(i) * stretch, xx = x + p.getX(i);
+    const head = poseIn(ch, ss, xx, snowHeight(ss, xx) + p.getY(i) - 0.05, w);
+    pos[i * 3] = w.x; pos[i * 3 + 1] = w.y; pos[i * 3 + 2] = w.z;
+    const c = Math.cos(-head), sn = Math.sin(-head), nx = n.getX(i), nz = n.getZ(i);
+    nor[i * 3] = nx * c + nz * sn; nor[i * 3 + 1] = n.getY(i); nor[i * 3 + 2] = -nx * sn + nz * c;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  const col = geo.getAttribute('color');
+  if (col) g.setAttribute('color', col);
+  g.setIndex(geo.getIndex());
+  return g;
+}
+
 /** Join a few simple shapes into one (position, normal and index only). */
 function mergeKit(list: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const pos: number[] = [], nor: number[] = [], idx: number[] = [];
@@ -354,10 +378,10 @@ export class SlopeView {
       const lanes = new THREE.Mesh(g, this.laneMat);
       lanes.renderOrder = 1; lanes.receiveShadow = true;
       meshes.push(lanes);
-      // orange snow fences along both outer edges, in sections with gaps
+      // orange snow fences along both outer edges, in sections with gaps (flat stand-in only when the Blender fence is missing)
       const fp: number[] = [], fu: number[] = [], fi: number[] = [];
       const FX = S.piste + 0.4;
-      for (let s = ch.s0 + 1; s < ch.s0 + L - 1; s += 9) for (const side of [-1, 1]) {
+      if (!this.assets.part('PP_Mark_Fence')) for (let s = ch.s0 + 1; s < ch.s0 + L - 1; s += 9) for (const side of [-1, 1]) {
         const s1 = Math.min(s + 6.5, ch.s0 + L - 0.5), base = fp.length / 3;
         for (const [ss, u] of [[s, 0], [s1, (s1 - s) / 1.6]] as const) for (const [y, vv] of [[0, 0], [0.95, 1]] as const) {
           poseIn(ch, ss, side * FX, snowHeight(ss, side * FX) + y - 0.05, v);
@@ -389,7 +413,9 @@ export class SlopeView {
     if (ch.feature === 'finish') {
       const fs = ch.s0 + L / 2;
       const head = poseIn(ch, fs, 0, 0, v);
-      const banner = new THREE.Mesh(new THREE.PlaneGeometry(13.5, 1.7), this.bannerMat);
+      const bannerGeo = this.assets.part('PP_Finish_Banner');
+      const banner = bannerGeo ? new THREE.Mesh(bannerGeo, this.mats.prop) : new THREE.Mesh(new THREE.PlaneGeometry(13.5, 1.7), this.bannerMat);
+      banner.castShadow = this.shadows;
       banner.position.set(v.x, v.y + 5.95, v.z);
       banner.rotation.y = -head;
       banner.translateZ(0.62);
@@ -470,15 +496,24 @@ export class SlopeView {
         m.compose(v, q, sc);
         merge.add(geo, m);
       };
+      const pole = this.assets.part('PP_Mark_Pole') ?? POLE_GEO;
+      const gates = { red: this.assets.part('PP_Mark_GateRed') ?? GATE_GEO.red, blue: this.assets.part('PP_Mark_GateBlue') ?? GATE_GEO.blue };
       for (let s = ch.s0 + 5; s < ch.s0 + L; s += 10) {
         const gate = Math.round(s - ch.s0 - 5) === 20;
         for (const side of [-1, 1]) {
-          if (gate) kit(side < 0 ? GATE_GEO.red : GATE_GEO.blue, s, side * (S.piste - 0.35));
-          else kit(POLE_GEO, s, side * (S.piste - 0.9));
+          if (gate) kit(side < 0 ? gates.red : gates.blue, s, side * (S.piste - 0.35));
+          else kit(pole, s, side * (S.piste - 0.9));
         }
       }
-      for (let s = ch.s0 + 1; s < ch.s0 + L - 1; s += 9) for (const side of [-1, 1]) for (const d of [0, 3.25, 6.5]) {
-        if (s + d < ch.s0 + L - 0.5) kit(FENCE_POST, s + d, side * (S.piste + 0.4));
+      const fence = this.assets.part('PP_Mark_Fence');
+      for (let s = ch.s0 + 1; s < ch.s0 + L - 1; s += 9) for (const side of [-1, 1]) {
+        if (fence) {
+          // the Blender fence section, bent over the snow so it follows the slope and the curve of the run
+          const s1 = Math.min(s + 6.5, ch.s0 + L - 0.5);
+          merge.add(bendAlong(fence, ch, s, side * (S.piste + 0.4), (s1 - s) / 6.5), IDENTITY);
+        } else for (const d of [0, 3.25, 6.5]) {
+          if (s + d < ch.s0 + L - 0.5) kit(FENCE_POST, s + d, side * (S.piste + 0.4));
+        }
       }
     }
 

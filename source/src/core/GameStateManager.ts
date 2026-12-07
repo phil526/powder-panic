@@ -169,14 +169,15 @@ export class GameStateManager {
     this.resize();
     await this.assets.load();
     this.renderer.build(this.assets.art);
+    this.renderer.setRange(this.assets.part('PP_Range'), ['PP_Cloud_A', 'PP_Cloud_B', 'PP_Cloud_C'].map(n => this.assets.part(n)));
     const m = this.renderer.materials;
     this.slope = new SlopeView(m, this.assets);
     this.entities = new EntityViews(m, this.assets);
     this.boarder = new BoarderView(this.assets, m);
-    this.avalanche = new AvalancheView(this.assets.art);
+    this.avalanche = new AvalancheView(this.assets.art, this.assets);
     this.chase = new ChaseFX(m, this.assets);
     this.lanes = new LaneFX();
-    this.wave = new WaveFX(this.assets.art);
+    this.wave = new WaveFX(this.assets.art, this.assets);
     this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group, this.chase.group, this.lanes.group, this.wave.group, this.track.group);
     this.wireEvents();
     this.applySettings();

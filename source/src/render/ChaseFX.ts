@@ -75,6 +75,7 @@ export class ChaseFX {
   private crackTex: THREE.Texture;
   private slabGeo = new THREE.BoxGeometry(3.6, 0.55, 2.6).translate(0, -0.27, 0);
   private slabMat = new THREE.MeshLambertMaterial({ color: 0xf1f5ff });
+  private slabModelMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private nextDebris = 2;
   private nextCrack = 4;
   private generation = -1;
@@ -152,7 +153,9 @@ export class ChaseFX {
     // a slab of the bank at the end the crack runs out to lets go
     let sl = this.slabs.find(k => k.age < 0);
     if (!sl && this.slabs.length < 4) {
-      const mesh = new THREE.Mesh(this.slabGeo, this.slabMat);
+      // 0.6.0: the Blender slab (jagged, an icy layer down its sides) when it loaded
+      const sg = this.assets.part('PP_FX_Slab');
+      const mesh = sg ? new THREE.Mesh(sg, this.slabModelMat) : new THREE.Mesh(this.slabGeo, this.slabMat);
       mesh.castShadow = false; mesh.receiveShadow = true;
       this.group.add(mesh);
       sl = { mesh, s: 0, x: 0, age: -1, side: 1 };
