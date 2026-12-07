@@ -18,11 +18,6 @@ const powerUpIconUrl = (id: PowerUpId, _c?: number) => POWERUP_ICON[id];
 const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`;
 import type { World } from '../world/World';
 
-// Played from the Trocadero Arcade website (phil526.github.io): the main menu and the pause menu then offer
-// "Back to arcade", which opens the arcade's home page. Hidden on the Claude link and elsewhere (?arcade shows it anywhere).
-const ARCADE = location.hostname === 'phil526.github.io' || new URLSearchParams(location.search).has('arcade');
-const goToArcade = () => { setTimeout(() => { location.href = 'https://phil526.github.io/'; }, 200); };
-
 export interface UICallbacks {
   play(): void;
   resume(): void;
@@ -190,7 +185,6 @@ export class UIManager {
           <button class="btn primary" data-a="play">${ICON.play}<span>PLAY</span></button>
           <button class="btn" data-a="board">${ICON.cup}<span>Leaderboard</span></button>
           <div class="btn-row"><button class="btn" data-a="how">${ICON.book}<span>How to play</span></button><button class="btn" data-a="settings">${ICON.gear}<span>Settings</span></button></div>
-          ${ARCADE ? `<button class="btn" data-a="arcade">${ICON.back}<span>Back to arcade</span></button>` : ''}
           <div class="xbox-tip hidden"><b>Xbox:</b> hold the Menu button <i>☰</i> and choose <b>Use game controls</b> to play with the controller. Hold the View button <i>⧉</i> for full screen.</div>
           <div class="note">Prototype ${VERSION} · Level 1: The Great Descent<br>Sound effects and music are still temporary</div>
         </div>
@@ -201,7 +195,7 @@ export class UIManager {
     this.logoEl = this.menu.querySelector('.logo-img')!;
     this.noteEl = this.menu.querySelector('.xbox-tip')!;
     this.bannerEl = this.hud.querySelector('.district-banner')!;
-    this.wire(this.menu, { play: () => this.cb.play(), board: () => this.openPanel('board'), how: () => this.openPanel('how'), settings: () => this.openPanel('settings'), arcade: goToArcade });
+    this.wire(this.menu, { play: () => this.cb.play(), board: () => this.openPanel('board'), how: () => this.openPanel('how'), settings: () => this.openPanel('settings') });
 
     // ---- pause
     this.pauseEl = this.el(`
@@ -212,11 +206,10 @@ export class UIManager {
           <button class="btn" data-a="restart">${ICON.again}<span>Restart run</span></button>
           <div class="btn-row"><button class="btn" data-a="how">${ICON.book}<span>How to play</span></button><button class="btn" data-a="settings">${ICON.gear}<span>Settings</span></button></div>
           <button class="btn" data-a="menu">${ICON.home}<span>Main menu</span></button>
-          ${ARCADE ? `<button class="btn" data-a="arcade">${ICON.back}<span>Back to arcade</span></button>` : ''}
         </div>
       </div>`);
     this.root.appendChild(this.pauseEl);
-    this.wire(this.pauseEl, { resume: () => this.cb.resume(), restart: () => this.cb.restart(), menu: () => this.cb.toMenu(), how: () => this.openPanel('how'), settings: () => this.openPanel('settings'), arcade: goToArcade });
+    this.wire(this.pauseEl, { resume: () => this.cb.resume(), restart: () => this.cb.restart(), menu: () => this.cb.toMenu(), how: () => this.openPanel('how'), settings: () => this.openPanel('settings') });
 
     // ---- game over
     this.over = this.el(`<div class="screen dim hidden"><div class="panel"></div></div>`);
