@@ -1,6 +1,6 @@
 // Central tuning values. Everything gameplay-related that is likely to be adjusted during play-testing lives here.
 
-export const VERSION = '0.3.2';
+export const VERSION = '0.4.0';
 export const GAME_NAME = 'Powder Panic';
 
 export const CFG = {
@@ -46,13 +46,16 @@ export const CFG = {
     duration: 0.44,
     list: [
       { id: 'indy', label: 'Indy grab', points: 100 },
+      { id: 'nose', label: 'Nose grab', points: 110 },
       { id: 'method', label: 'Method', points: 120 },
+      { id: 'tail', label: 'Tail grab', points: 110 },
       { id: 'spin360', label: '360 spin', points: 180 },
     ],
     ramp: [
       { id: 'backflip', label: 'Backflip', points: 250, duration: 0.78 },
       { id: 'cork', label: 'Cork 540', points: 300, duration: 0.8 },
       { id: 'frontflip', label: 'Front flip', points: 280, duration: 0.78 },
+      { id: 'spin540', label: '540 spin', points: 300, duration: 0.8 },
     ],
   },
   score: {
