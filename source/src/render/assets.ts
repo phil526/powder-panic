@@ -17,6 +17,8 @@ import worldUrl from '../../assets/models/pp_world.glb?url';
 // the coin from RUSH HOUR (Philip 7 Dec: "can we not use the same asset we used in rush hour?"): its Blender
 // pickup kit and the polished-gold matcap picture, both copied from that game
 import rhPickupsUrl from '../../assets/models/rh_kit_pickups.glb?url';
+// RUSH HOUR's coin body with a snowflake in place of its bicycle (tools/blender/make_coin.py)
+import coinUrl from '../../assets/models/pp_coin.glb?url';
 import goldMatcapUrl from '../../assets/textures/rh_matcap_gold.jpg?url';
 import panoramaUrl from '../../assets/art/pp_art_panorama.jpg?url';
 import tilesUrl from '../../assets/art/pp_art_tiles.jpg?url';
@@ -154,7 +156,7 @@ export class Assets {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
     const parse = (url: string) => fetchBytes(url).then(buf => new Promise<GLTF>((resolve, reject) => loader.parse(buf, '', resolve, reject)));
-    const [kit, pema, panorama, tiles, avalanche, pickups, gold, everest, world] = await Promise.all([
+    const [kit, pema, panorama, tiles, avalanche, pickups, gold, everest, world, snowCoin] = await Promise.all([
       parse(kitUrl).catch(e => { this.errors.push('kit: ' + e); return null; }),
       parse(pemaUrl).catch(e => { this.errors.push('pema: ' + e); return null; }),
       loadImage(panoramaUrl), loadImage(tilesUrl), loadImage(avalancheUrl),
@@ -162,6 +164,7 @@ export class Assets {
       loadImage(goldMatcapUrl),
       parse(everestUrl).catch(e => { this.errors.push('everest: ' + e); return null; }),
       parse(worldUrl).catch(e => { this.errors.push('world: ' + e); return null; }),
+      parse(coinUrl).catch(e => { this.errors.push('snow coin: ' + e); return null; }),
     ]);
     if (pemaModelUrl) {
       const [g, img] = await Promise.all([
@@ -180,7 +183,7 @@ export class Assets {
         this.pemaModel = { scene: g.scene, texture };
       }
     }
-    const coinGeo = pickups ? bakeTinted(pickups, 'LDN_Pickup_Coin', COIN_TINTS) : null;
+    const coinGeo = (snowCoin && bakeTinted(snowCoin, 'LDN_Pickup_Coin', COIN_TINTS)) || (pickups ? bakeTinted(pickups, 'LDN_Pickup_Coin', COIN_TINTS) : null);
     if (coinGeo && gold) {
       const matcap = new THREE.Texture(gold);
       matcap.colorSpace = THREE.SRGBColorSpace; matcap.needsUpdate = true;
