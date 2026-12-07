@@ -72,7 +72,10 @@ export class EntityViews {
     const tex = coinTexture();
     const face = new THREE.MeshBasicMaterial({ map: tex });
     const rim = new THREE.MeshBasicMaterial({ color: 0xd99a14 });
-    this.coins = new THREE.InstancedMesh(coinGeo, [rim, face, face], MAX_COINS);
+    // RUSH HOUR's Blender coin under its polished-gold matcap; the snowflake coin only if that failed to load
+    this.coins = assets.coin
+      ? new THREE.InstancedMesh(assets.coin.geometry, new THREE.MeshMatcapMaterial({ matcap: assets.coin.matcap, vertexColors: true }), MAX_COINS)
+      : new THREE.InstancedMesh(coinGeo, [rim, face, face], MAX_COINS);
     this.coins.count = 0;
     this.coins.frustumCulled = false;
     this.group.add(this.coins);
