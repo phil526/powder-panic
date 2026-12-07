@@ -17,6 +17,11 @@ import goldMatcapUrl from '../../assets/textures/rh_matcap_gold.jpg?url';
 import panoramaUrl from '../../assets/art/pp_art_panorama.jpg?url';
 import tilesUrl from '../../assets/art/pp_art_tiles.jpg?url';
 import avalancheUrl from '../../assets/art/pp_art_avalanche.webp?url';
+// 0.5.0: Pema as a rigged 3D model (tools/rider3d/README.md), her colour texture beside it as a JPEG (the page's
+// content policy blocks textures inside a GLB). Optional: the eleven-part stand-in is used if these are missing.
+const pemaModelFiles = import.meta.glob('../../assets/models/pp_character_pema.{glb,jpg}', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
+const pemaModelUrl = Object.entries(pemaModelFiles).find(([k]) => k.endsWith('.glb'))?.[1];
+const pemaTextureUrl = Object.entries(pemaModelFiles).find(([k]) => k.endsWith('.jpg'))?.[1];
 
 /** The bytes of a bundled file. Inlined files are decoded by hand because the single-file page may not fetch `data:` addresses. */
 export async function fetchBytes(url: string): Promise<ArrayBuffer> {
@@ -138,6 +143,8 @@ export class Assets {
   readonly errors: string[] = [];
   /** RUSH HOUR's Blender coin and its polished-gold matcap (null if either failed to load). */
   coin: { geometry: THREE.BufferGeometry; matcap: THREE.Texture } | null = null;
+  /** Pema's rigged model and its texture (null if missing or failed to load: the stand-in is used). */
+  pemaModel: { scene: THREE.Object3D; texture: THREE.Texture | null } | null = null;
 
   async load(): Promise<void> {
     const loader = new GLTFLoader();
@@ -150,6 +157,23 @@ export class Assets {
       loadImage(goldMatcapUrl),
       parse(everestUrl).catch(e => { this.errors.push('everest: ' + e); return null; }),
     ]);
+    if (pemaModelUrl) {
+      const [g, img] = await Promise.all([
+        parse(pemaModelUrl).catch(e => { this.errors.push('pema model: ' + e); return null; }),
+        pemaTextureUrl ? loadImage(pemaTextureUrl) : Promise.resolve(null),
+      ]);
+      if (g) {
+        let texture: THREE.Texture | null = null;
+        if (img) {
+          texture = new THREE.Texture(img);
+          texture.flipY = false;                 // glTF texture coordinates start at the top
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.anisotropy = 4;
+          texture.needsUpdate = true;
+        }
+        this.pemaModel = { scene: g.scene, texture };
+      }
+    }
     const coinGeo = pickups ? bakeTinted(pickups, 'LDN_Pickup_Coin', COIN_TINTS) : null;
     if (coinGeo && gold) {
       const matcap = new THREE.Texture(gold);

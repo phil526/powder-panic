@@ -7,9 +7,14 @@ import { clamp, damp } from '../core/rng';
 import type { PlayerController } from '../world/PlayerController';
 import type { Assets } from './assets';
 import type { Materials } from './Renderer';
+import { PemaModel, type PemaPose } from './PemaModel';
 
 const THIGH = 0.426, SHIN = 0.404;
 const FOOT_Y = 0.1;
+/** For the rigged model: the top of the board, and how far apart her boots are along it. */
+const BOARD_TOP = 0.05, STANCE = 0.21;
+const V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), V3 = new THREE.Vector3();
+const M1 = new THREE.Matrix4();
 
 export class BoarderView {
   /** On the snow, turned to the run. */
@@ -54,6 +59,16 @@ export class BoarderView {
   lookTo = 0;
   private scarf: THREE.Group[][] = [];
   private neck = new THREE.Vector3();
+  /** 0.5.0: the rigged 3D Pema (null: the eleven-part stand-in shows). The stand-in is still posed, hidden, and the model copies it. */
+  model: PemaModel | null = null;
+  private scarfRoot = new THREE.Group();
+  private handLocal = new THREE.Vector3(0, -0.27, 0);
+  private side: [string, string] = ['L', 'R'];
+  private pp: PemaPose = {
+    hip: new THREE.Vector3(), torso: new THREE.Quaternion(), head: new THREE.Quaternion(),
+    ankles: [new THREE.Vector3(), new THREE.Vector3()], knees: [new THREE.Vector3(), new THREE.Vector3()],
+    upper: [new THREE.Vector3(), new THREE.Vector3()], fore: [new THREE.Vector3(), new THREE.Vector3()],
+  };
   /** Something happened: she reacts. */
   cue(kind: 'pump' | 'cheer' | 'flinch' | 'stumble' | 'pop' | 'start' | 'hardLand'): void {
     switch (kind) {
@@ -69,7 +84,13 @@ export class BoarderView {
   /** Look back over her shoulder at the avalanche for a moment. */
   glanceBack(seconds = 0.9): void { if (this.glanceT <= 0) { this.glanceT = seconds; this.glanceLen = seconds; } }
   /** Where her mouth is, in the world (for her breath in the cold). */
-  mouth(out: THREE.Vector3): THREE.Vector3 { this.head.updateWorldMatrix(true, false); return out.set(0, 0.14, 0.09).applyMatrix4(this.head.matrixWorld); }
+  mouth(out: THREE.Vector3): THREE.Vector3 {
+    if (this.model) {
+      this.rig.updateWorldMatrix(true, false);
+      return this.model.joint('head', out).add(V3.set(0.1, 0.08, 0).applyQuaternion(this.pp.head)).applyMatrix4(this.rig.matrixWorld);
+    }
+    this.head.updateWorldMatrix(true, false); return out.set(0, 0.14, 0.09).applyMatrix4(this.head.matrixWorld);
+  }
 
   constructor(private assets: Assets, mats: Materials) {
     const add = (name: string, parent: THREE.Object3D, at: THREE.Vector3) => {
@@ -120,10 +141,10 @@ export class BoarderView {
     const seg = new THREE.BoxGeometry(0.035, 0.16, 0.11).translate(0, -0.08, 0);
     for (const dz of [-0.03, 0.04]) {
       const chain: THREE.Group[] = [];
-      let parent: THREE.Object3D = this.hips;
+      let parent: THREE.Object3D = this.scarfRoot;
       for (let i = 0; i < 4; i++) {
         const g = new THREE.Group();
-        if (i === 0) g.position.copy(this.neck).add(new THREE.Vector3(0.1, -0.02, dz));   // the back of her neck (her back is +X in her own space)
+        if (i === 0) g.position.set(0.1, -0.02, dz);   // the back of her neck (her back is +X in her own space)
         else g.position.y = -0.15;
         const m = new THREE.Mesh(seg, scarfMat);
         m.castShadow = true;
@@ -135,6 +156,64 @@ export class BoarderView {
       }
       this.scarf.push(chain);
     }
+    this.scarfRoot.position.copy(this.neck);
+    this.hips.add(this.scarfRoot);
+
+    // the rigged model, if it loaded
+    const pm = assets.pemaModel;
+    if (pm) {
+      const model = new PemaModel(pm.scene, pm.texture, THIGH + SHIN, Math.PI / 2);
+      if (model.ok) {
+        this.model = model;
+        this.rig.add(model.group);
+        for (const [name, holder] of this.parts) if (name !== 'Board') holder.children.forEach(c => { if ((c as THREE.Mesh).isMesh) c.visible = false; });
+        // the scarf now hangs from the model's neck, in rig space
+        this.hips.remove(this.scarfRoot);
+        this.rig.add(this.scarfRoot);
+        for (const chain of this.scarf) chain[0].position.x = -0.1;   // the model's back is -X: out over her hood
+        // which of the stand-in's sides is the model's left
+        model.joint('lThigh', V1);
+        this.side = (V1.z > 0) === (j('ThighL').z > 0) ? ['L', 'R'] : ['R', 'L'];
+        const fa = assets.part('PP_Pema_ForearmL');
+        if (fa) { fa.computeBoundingBox(); const b = fa.boundingBox!; this.handLocal.set(0, b.min.y + 0.03, 0); }
+      }
+    }
+  }
+
+  /** The stand-in's transform relative to the rig (for copying her pose onto the model). */
+  private toRig(o: THREE.Object3D, out: THREE.Matrix4): THREE.Matrix4 {
+    out.identity();
+    for (let x: THREE.Object3D | null = o; x && x !== this.rig; x = x.parent) { x.updateMatrix(); out.premultiply(x.matrix); }
+    return out;
+  }
+
+  /** Copy the stand-in's pose onto the rigged model. */
+  private poseModel(): void {
+    const m = this.model!, t = this.pp;
+    // pelvis between the stand-in's hip joints
+    t.hip.set(0, 0, 0);
+    for (const s of ['L', 'R']) t.hip.add(this.parts.get('Thigh' + s)!.position);
+    t.hip.multiplyScalar(0.5);
+    this.hips.updateMatrix(); this.head.updateMatrix();
+    t.torso.copy(this.hips.quaternion);
+    t.head.copy(this.hips.quaternion).multiply(this.head.quaternion);
+    for (let i = 0; i < 2; i++) {
+      const s = this.side[i];
+      const shin = this.parts.get('Shin' + s)!;
+      const sz = Math.sign(shin.position.z) || (i === 0 ? 1 : -1);
+      t.ankles[i].set(-0.03, BOARD_TOP + m.ankleHeight, sz * STANCE);
+      t.knees[i].set(1, 0, sz * 0.35);
+      const ua = this.parts.get('UpperArm' + s)!, fa = this.parts.get('Forearm' + s)!;
+      const sh = V1.setFromMatrixPosition(this.toRig(ua, M1));
+      const el = V2.setFromMatrixPosition(this.toRig(fa, M1));
+      const hd = V3.copy(this.handLocal).applyMatrix4(M1);
+      t.upper[i].subVectors(el, sh);
+      t.fore[i].subVectors(hd, el);
+    }
+    m.pose(t);
+    // the scarf from the back of her neck, turned with her torso
+    m.joint('neck', this.scarfRoot.position);
+    this.scarfRoot.quaternion.copy(this.hips.quaternion);
   }
 
   private set(name: string, x: number, y: number, z: number): void {
@@ -339,6 +418,7 @@ export class BoarderView {
       if (p.crashTime > 0.3) this.sink = Math.min(1.6, this.sink + dt * 1.2);
     } else { this.tumble = 0; this.sink = 0; }
     this.spin.rotation.set(rx, ry, rz, 'YXZ');
+    if (this.model) this.poseModel();
     this.lift.position.y = p.y - (p.alive ? 0 : this.sink * 0.35) + this.air * 0.16;
 
     // ---- the shadow on the snow, the shield bubble, the blink after a knock
