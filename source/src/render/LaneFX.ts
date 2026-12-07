@@ -91,7 +91,7 @@ export class LaneFX {
           const s = row.s - 8;
           path.pose(s, LANE_X[l], 0.025, pose);
           a.position.set(pose.x, pose.y, pose.z);
-          a.rotation.set(-Math.atan(path.gradeAt(s)), -pose.heading + Math.PI, 0, 'YXZ');
+          a.rotation.set(Math.atan(path.gradeAt(s)), -pose.heading, 0, 'YXZ');   // chevrons point down the run (0.3.2)
         }
       }
     }
