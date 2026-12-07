@@ -39,6 +39,33 @@ export class BoarderView {
   fear = 0;
   private glanceT = 0;
   private glanceLen = 0;
+  // 0.4.0, Pema comes to life (Philip: "the character needs more animations to bring him to life", then "add All 10")
+  private popT = 0;              // the pop off the snow at take-off
+  private air = 0;               // 0..1 how far her knees are pulled up in the air
+  private hardLand = 0;          // arms thrown out by a heavy landing
+  private pumpT = 0;             // a fist pump (coin streak)
+  private cheerT = 0;            // both arms up (multiplier up)
+  private flinchT = 0;           // ducking past something (near miss)
+  private stumbleT = 0;          // windmilling arms after a knock
+  private startT = 0;            // strapping in and pushing off at the start
+  private stopT = 0;             // seconds stopped at base camp (turn round and wave)
+  private look = 0;              // head turned towards what is coming (radians)
+  /** Where her eyes go: a coin or power-up ahead, as a yaw (radians, + = to her left of the run). Set each frame. */
+  lookTo = 0;
+  private scarf: THREE.Group[][] = [];
+  private neck = new THREE.Vector3();
+  /** Something happened: she reacts. */
+  cue(kind: 'pump' | 'cheer' | 'flinch' | 'stumble' | 'pop' | 'start' | 'hardLand'): void {
+    switch (kind) {
+      case 'pump': if (this.cheerT <= 0) this.pumpT = 0.6; break;
+      case 'cheer': this.cheerT = 1.0; this.pumpT = 0; break;
+      case 'flinch': this.flinchT = 0.55; break;
+      case 'stumble': this.stumbleT = 1.0; break;
+      case 'pop': this.popT = 0.22; break;
+      case 'start': this.startT = 1.6; break;
+      case 'hardLand': this.hardLand = 1; break;
+    }
+  }
   /** Look back over her shoulder at the avalanche for a moment. */
   glanceBack(seconds = 0.9): void { if (this.glanceT <= 0) { this.glanceT = seconds; this.glanceLen = seconds; } }
   /** Where her mouth is, in the world (for her breath in the cold). */
@@ -86,6 +113,28 @@ export class BoarderView {
     this.shield.position.y = 0.95;
     this.shield.visible = false;
     this.lift.add(this.shield);
+
+    // her red scarf: two tails from the back of her neck that stream out behind her and flap (0.4.0)
+    this.neck.copy(j('Head')).sub(waist).add(new THREE.Vector3(0, -0.04, 0));
+    const scarfMat = new THREE.MeshStandardMaterial({ color: 0xd9282b, roughness: 0.8, side: THREE.DoubleSide });
+    const seg = new THREE.BoxGeometry(0.035, 0.16, 0.11).translate(0, -0.08, 0);
+    for (const dz of [-0.03, 0.04]) {
+      const chain: THREE.Group[] = [];
+      let parent: THREE.Object3D = this.hips;
+      for (let i = 0; i < 4; i++) {
+        const g = new THREE.Group();
+        if (i === 0) g.position.copy(this.neck).add(new THREE.Vector3(0.1, -0.02, dz));   // the back of her neck (her back is +X in her own space)
+        else g.position.y = -0.15;
+        const m = new THREE.Mesh(seg, scarfMat);
+        m.castShadow = true;
+        m.scale.z = 1 - i * 0.12;
+        g.add(m);
+        parent.add(g);
+        chain.push(g);
+        parent = g;
+      }
+      this.scarf.push(chain);
+    }
   }
 
   private set(name: string, x: number, y: number, z: number): void {
@@ -110,21 +159,51 @@ export class BoarderView {
    * Pose her for this frame. `snowY` is the height of the snow under her and `heading` the way the run goes;
    * `grade` is how steep it is there.
    */
-  update(p: PlayerController, snow: { x: number; y: number; z: number; heading: number }, grade: number, dt: number, time: number, shield: boolean, turbo: boolean): void {
+  update(p: PlayerController, snow: { x: number; y: number; z: number; heading: number }, grade: number, dt: number, time: number, shield: boolean, turbo: boolean, magnet = false): void {
     this.root.position.set(snow.x, snow.y, snow.z);
     this.root.rotation.y = -snow.heading;
     this.pitch.rotation.x = -Math.atan(grade) * 0.85;
     this.lift.position.y = p.y;
 
+    // ---- timers
+    for (const k of ['popT', 'pumpT', 'cheerT', 'flinchT', 'stumbleT', 'startT'] as const) this[k] = Math.max(0, this[k] - dt);
+    this.hardLand = Math.max(0, this.hardLand - dt * 2.2);
+    const env = (t: number, len: number) => Math.sin(Math.PI * clamp(1 - t / len, 0, 1));   // 0 -> 1 -> 0 over the cue
+    const stopped = p.finished && p.speed < 1.2;
+    this.stopT = stopped ? this.stopT + dt : 0;
+    const speedK = clamp(p.speed / 30, 0, 1);
+
     // ---- how low she is
-    let crouch = 0.14 + Math.sin(time * 2.1) * 0.02, bend = -0.22;
+    // breathing: a slow rise and fall, quicker and shallower the faster she goes (6)
+    const breath = Math.sin(time * (2.1 + speedK * 1.6));
+    let crouch = 0.14 + breath * 0.025, bend = -0.22 + breath * 0.025;
     if (p.tucking || turbo) { crouch = 0.36; bend = -0.62; }
+    if (turbo) { crouch = 0.42; bend = -0.8; }                 // a rocket tuck on turbo wax (9)
     if (p.crouching) { crouch = 0.5; bend = -0.5; }
-    if (!p.grounded) { crouch = Math.max(crouch, 0.28); }
-    crouch += p.landSquash * 0.22;
+    // carving: knees bend into the turn (1)
+    crouch += Math.abs(this.carve) * 0.22;
+    // in the air: knees pulled up under her (2)
+    this.air = damp(this.air, !p.grounded && p.alive && this.popT <= 0 ? 1 : 0, p.grounded ? 18 : 7, dt);
+    if (!p.grounded) { crouch = Math.max(crouch, 0.28 + this.air * 0.2); }
+    // the pop: legs straighten hard as she leaves the snow (2)
+    if (this.popT > 0) { crouch = -0.06; bend = -0.1; }
+    crouch += p.landSquash * 0.34;
     // the avalanche on her heels: lower and leaning on
     if (p.alive && !p.finished) { crouch += this.fear * 0.14; bend -= this.fear * 0.18; }
-    if (p.finished && p.speed < 6) { crouch = 0.04; bend = -0.05; }
+    // a near miss: she ducks (4)
+    const flinch = env(this.flinchT, 0.55);
+    crouch += flinch * 0.24; bend -= flinch * 0.25;
+    // a knock: knees buckle and she folds over (5)
+    const stumble = env(this.stumbleT, 1.0);
+    crouch += stumble * 0.26; bend -= stumble * 0.3;
+    // the start: bent right down strapping her back foot in, then up and away (10)
+    const strap = this.startT > 0.9 ? 1 : this.startT > 0.55 ? (this.startT - 0.55) / 0.35 : 0;
+    const push = this.startT > 0 && this.startT <= 0.9 ? env(this.startT, 0.9) : 0;
+    if (strap > 0) { crouch = Math.max(crouch, 0.55 * strap); bend = Math.min(bend, -1.05 * strap); }
+    crouch -= push * 0.08;
+    if (p.finished && p.speed < 6) { crouch = 0.04 + breath * 0.02; bend = -0.05; }
+    // skidding to a stop at base camp: low, on her heel edge
+    if (p.finished && p.speed >= 1.2 && p.speed < 12) { crouch = 0.34; bend = -0.15; }
     this.c = damp(this.c, crouch, 14, dt);
     this.bend = damp(this.bend, bend, 10, dt);
     const hipY = 0.92 - this.c * 0.4;
@@ -135,53 +214,120 @@ export class BoarderView {
     this.glanceT = Math.max(0, this.glanceT - dt);
     const u = this.glanceT > 0 && p.alive ? 1 - this.glanceT / this.glanceLen : 1;
     const g = Math.min(1, Math.sin(Math.PI * u) * 1.6);
-    this.hips.rotation.set(0, 0.3 - g * 0.45, this.bend);
-    this.head.rotation.set(0, 0.55 - g * 2.0, -this.bend * 0.7 + g * 0.15);
+    // her eyes go to the coins and power-ups coming up (7)
+    this.look = damp(this.look, p.alive && !p.finished ? clamp(this.lookTo, -0.6, 0.6) : 0, 5, dt);
+    const counter = -this.carve * 0.35;                          // shoulders twist against the turn (1)
+    this.hips.rotation.set(0, 0.3 - g * 0.45 + counter, this.bend);
+    const nod = Math.sin(time * (2.1 + speedK * 1.6) + 0.9) * 0.03;
+    this.head.rotation.set(flinch * 0.25, 0.55 - g * 2.0 + this.look - counter * 0.6, -this.bend * 0.7 + g * 0.15 + nod - flinch * 0.35);
 
     // ---- arms: out for balance, tucked in for speed, up in the air for joy at the bottom
     const celebrate = p.finished && p.speed < 8;
+    const sway = Math.sin(time * 1.7) * 0.08;
+    // balance arms by default; carving throws the arms out against the turn (1)
+    let rA = 0.95 + sway + this.carve * 0.5, rZ = 0.35 - this.carve * 0.35, rF = 0.35;
+    let lA = -0.75 - sway + this.carve * 0.5, lZ = 0.3 + this.carve * 0.35, lF = 0.45;
     if (celebrate) {
-      const wave = Math.sin(time * 8) * 0.3;
-      this.set('UpperArmR', 0.4, 0, 2.6 + wave); this.set('UpperArmL', -0.4, 0, 2.6 - wave);
-      this.set('ForearmR', 0, 0, 0.3); this.set('ForearmL', 0, 0, 0.3);
-    } else if (p.tucking || turbo) {
-      this.set('UpperArmR', 0.5, 0, 0.9); this.set('UpperArmL', -0.3, 0, 0.8);
-      this.set('ForearmR', 0, 0, 1.3); this.set('ForearmL', 0, 0, 1.3);
-    } else {
-      const sway = Math.sin(time * 1.7) * 0.08;
-      this.set('UpperArmR', 0.95 + sway, 0, 0.35); this.set('UpperArmL', -0.75 - sway, 0, 0.3);
-      this.set('ForearmR', 0, 0, 0.35); this.set('ForearmL', 0, 0, 0.45);
+      if (this.stopT > 1.4) {
+        // turned round to face the camera: one big wave (10)
+        rA = 0.35; rZ = 2.7 + Math.sin(time * 9) * 0.35; rF = 0.25 + Math.sin(time * 9 + 0.6) * 0.25;
+        lA = -0.3; lZ = 0.15; lF = 0.6;
+      } else {
+        const wave = Math.sin(time * 8) * 0.3;
+        rA = 0.4; rZ = 2.6 + wave; rF = 0.3; lA = -0.4; lZ = 2.6 - wave; lF = 0.3;
+      }
+    } else if (turbo) {
+      // a rocket tuck: arms swept back down her sides (9)
+      rA = 0.25; rZ = -0.45; rF = 0.15; lA = -0.25; lZ = -0.45; lF = 0.15;
+    } else if (p.tucking) {
+      rA = 0.5; rZ = 0.9; rF = 1.3; lA = -0.3; lZ = 0.8; lF = 1.3;
+    } else if (!p.grounded && this.air > 0.3) {
+      // arms up and out for balance in the air (2)
+      rA = 1.1; rZ = 1.05; rF = 0.5; lA = -1.0; lZ = 1.0; lF = 0.5;
     }
+    if (this.startT > 0) {
+      // hands down to her bindings, then a swing forward as she pushes off (10)
+      if (strap > 0) { rA = rA + (0.2 - rA) * strap; rZ = rZ + (-0.2 - rZ) * strap; rF = rF + (0.6 - rF) * strap; lA = lA + (-0.2 - lA) * strap; lZ = lZ + (-0.1 - lZ) * strap; lF = lF + (0.6 - lF) * strap; }
+      rZ += push * 1.1; lZ += push * 0.6;
+    }
+    // power-ups (9): an arm over her face inside the shield bubble, a hand out to the magnet
+    if (shield && p.alive && !celebrate && !turbo) { lA = -0.35; lZ = 1.55; lF = 1.75; }
+    if (magnet && p.alive && !celebrate && !turbo) { rA = 0.1; rZ = 1.45 + Math.sin(time * 31) * 0.04; rF = 0.08; }
+    // a fist pump for a coin streak (3)
+    if (this.pumpT > 0) { const k = env(this.pumpT, 0.6); const punch = Math.min(1, k * 1.6); rA = rA + (0.3 - rA) * punch; rZ = rZ + (2.75 - rZ) * punch; rF = rF + (0.9 - rF) * punch; }
+    // both arms up when the multiplier goes up (3)
+    if (this.cheerT > 0) { const k = Math.min(1, env(this.cheerT, 1.0) * 1.8); const w = Math.sin(time * 10) * 0.25 * k; rA += (0.4 - rA) * k; rZ += (2.6 + w - rZ) * k; rF += (0.3 - rF) * k; lA += (-0.4 - lA) * k; lZ += (2.6 - w - lZ) * k; lF += (0.3 - lF) * k; }
+    // a near miss: the front arm up over her face (4)
+    if (flinch > 0) { rA += (0.2 - rA) * flinch; rZ += (2.0 - rZ) * flinch; rF += (1.7 - rF) * flinch; }
+    // a knock: arms windmill as she fights to stay up (5)
+    if (stumble > 0) { const w = time * 15; rZ += Math.sin(w) * 1.3 * stumble; rA += Math.cos(w) * 0.6 * stumble; lZ += Math.sin(w + 2) * 1.3 * stumble; lA += Math.cos(w + 2) * 0.6 * stumble; }
+    // a heavy landing throws the arms out (2)
+    if (this.hardLand > 0) { const k = this.hardLand; rZ += (1.5 - rZ) * k; lZ += (1.5 - lZ) * k; rF *= 1 - k * 0.7; lF *= 1 - k * 0.7; }
+    this.set('UpperArmR', rA, 0, rZ); this.set('UpperArmL', lA, 0, lZ);
+    this.set('ForearmR', 0, 0, rF); this.set('ForearmL', 0, 0, lF);
+
+    // ---- the scarf streams out behind her and flaps, more the faster she goes (6)
+    const stream = clamp(0.2 + speedK * 0.8 + (p.grounded ? 0 : 0.25), 0, 1.1);
+    this.scarf.forEach((chain, side) => chain.forEach((g, i) => {
+      const flap = Math.sin(time * (11 + speedK * 9) - i * 1.1 + side * 1.7) * (0.12 + speedK * 0.22) * (0.5 + i * 0.3);
+      // the first link lifts away from her back, the rest follow the wind
+      // streaming back up the mountain (+Z here) and lifting off her back (-X)
+      g.rotation.set(-(i === 0 ? stream * 1.55 + flap : stream * 0.26 + flap), 0, 0.15 + Math.sin(time * 5.3 + i + side) * 0.12 * (1 + i * 0.4));
+    }));
 
     // ---- turns: leans, spins, flips
     const lean = this.menu ? Math.sin(time * 0.9) * 0.22 : p.lean;
     this.carve = damp(this.carve, lean, 10, dt);
-    let rx = 0, ry = -this.carve * 0.35, rz = -this.carve * 0.9;
+    let rx = 0, ry = -this.carve * 0.35, rz = -this.carve * 1.15;      // further over on her edge (1)
+    // the stumble pitches her forward and back (5)
+    rx += Math.sin(time * 9) * 0.22 * stumble;
+    // skid to a stop on her heel edge, then turn round to the camera (10)
+    if (p.finished) {
+      rz += clamp((p.speed - 1.2) / 10, 0, 1) * 0.35;
+      ry += -Math.PI / 2 * clamp((this.stopT - 0.9) / 0.6, 0, 1) ** 2 * (3 - 2 * clamp((this.stopT - 0.9) / 0.6, 0, 1));
+    }
     if (p.trick) {
       const t = p.trickProgress, ease = t * t * (3 - 2 * t);
+      // grabs reach the board fast and hold it through the top of the jump (8)
+      const hold = Math.min(1, Math.sin(t * Math.PI) * 2.2);
       switch (p.trick) {
         case 'spin360': ry += ease * Math.PI * 2; break;
+        case 'spin540': ry += ease * Math.PI * 3; break;
         case 'backflip': rx += ease * Math.PI * 2; break;
         case 'frontflip': rx -= ease * Math.PI * 2; break;
         case 'cork': ry += ease * Math.PI * 3; rx += Math.sin(t * Math.PI) * 0.9; break;
         case 'indy': {
           // a grab: knees up, the front hand down to the toe edge
-          const g = Math.sin(t * Math.PI);
-          this.leg('L', hipY + 0.0 - g * 0.18); this.leg('R', hipY - g * 0.18);
-          this.set('UpperArmR', 0.3, 0, 1.6 * g + 0.35 * (1 - g)); this.set('ForearmR', 0, 0, 0.2);
-          rz += g * 0.25;
+          this.leg('L', hipY - hold * 0.2); this.leg('R', hipY - hold * 0.2);
+          this.set('UpperArmR', 0.3, 0, 1.6 * hold + 0.35 * (1 - hold)); this.set('ForearmR', 0, 0, 0.2);
+          rz += hold * 0.25;
           break;
         }
         case 'method': {
-          const g = Math.sin(t * Math.PI);
-          this.set('UpperArmL', -0.2, 0, -1.4 * g + 0.3); this.set('ForearmL', 0, 0, -0.4 * g);
-          rx += g * 0.35; ry += g * 0.5;
+          this.set('UpperArmL', -0.2, 0, -1.4 * hold + 0.3); this.set('ForearmL', 0, 0, -0.4 * hold);
+          rx += hold * 0.35; ry += hold * 0.5;
+          break;
+        }
+        case 'nose': {
+          // the front hand down to the nose, the board tipped up, back arm out for style
+          this.leg('L', hipY - hold * 0.26); this.leg('R', hipY - hold * 0.08);
+          this.set('UpperArmR', 0.9 * hold + 0.95 * (1 - hold), 0, 1.25 * hold + 0.35 * (1 - hold)); this.set('ForearmR', 0, 0, 0.15);
+          this.set('UpperArmL', -1.2, 0, 1.9 * hold + 0.3); this.set('ForearmL', 0, 0, 0.2);
+          rx -= hold * 0.4;
+          break;
+        }
+        case 'tail': {
+          // the back hand down to the tail, the nose up
+          this.leg('L', hipY - hold * 0.08); this.leg('R', hipY - hold * 0.26);
+          this.set('UpperArmL', -0.9 * hold - 0.75 * (1 - hold), 0, 1.25 * hold + 0.3 * (1 - hold)); this.set('ForearmL', 0, 0, 0.15);
+          this.set('UpperArmR', 1.2, 0, 1.9 * hold + 0.35); this.set('ForearmR', 0, 0, 0.2);
+          rx += hold * 0.4;
           break;
         }
       }
     }
     // a knock: a wobble that dies away
-    if (p.hearts < this.lastHearts && p.alive) this.wobble = 1;
+    if (p.hearts < this.lastHearts && p.alive) { this.wobble = 1; this.cue('stumble'); }
     this.lastHearts = p.hearts;
     this.wobble = Math.max(0, this.wobble - dt * 1.6);
     rz += Math.sin(time * 26) * 0.35 * this.wobble;
@@ -193,7 +339,7 @@ export class BoarderView {
       if (p.crashTime > 0.3) this.sink = Math.min(1.6, this.sink + dt * 1.2);
     } else { this.tumble = 0; this.sink = 0; }
     this.spin.rotation.set(rx, ry, rz, 'YXZ');
-    this.lift.position.y = p.y - (p.alive ? 0 : this.sink * 0.35);
+    this.lift.position.y = p.y - (p.alive ? 0 : this.sink * 0.35) + this.air * 0.16;
 
     // ---- the shadow on the snow, the shield bubble, the blink after a knock
     const h = Math.max(0, p.y);
@@ -206,5 +352,8 @@ export class BoarderView {
   }
 
   /** Reset the pose between runs. */
-  reset(): void { this.glanceT = 0; this.fear = 0; this.tumble = 0; this.sink = 0; this.wobble = 0; this.lastHearts = 3; this.c = 0.14; }
+  reset(): void {
+    this.glanceT = 0; this.fear = 0; this.tumble = 0; this.sink = 0; this.wobble = 0; this.lastHearts = 3; this.c = 0.14;
+    this.popT = this.pumpT = this.cheerT = this.flinchT = this.stumbleT = this.startT = this.stopT = this.hardLand = this.air = this.look = this.lookTo = 0;
+  }
 }

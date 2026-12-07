@@ -12,6 +12,7 @@ import { CameraController } from '../render/CameraController';
 import { ChaseFX } from '../render/ChaseFX';
 import { LaneFX } from '../render/LaneFX';
 import { WaveFX } from '../render/WaveFX';
+import { TrackFX } from '../render/TrackFX';
 import { Effects } from '../render/Effects';
 import { EntityViews } from '../render/EntityViews';
 import { Renderer } from '../render/Renderer';
@@ -80,6 +81,7 @@ export class GameStateManager {
   private chase!: ChaseFX;
   private lanes!: LaneFX;
   private wave!: WaveFX;
+  private track = new TrackFX();
   // 0.2.0, the chase: timers and memory for the feelings of being chased
   private timeScale = 1;
   private padRumbleAt = 0;
@@ -175,7 +177,7 @@ export class GameStateManager {
     this.chase = new ChaseFX(m, this.assets);
     this.lanes = new LaneFX();
     this.wave = new WaveFX(this.assets.art);
-    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group, this.chase.group, this.lanes.group, this.wave.group);
+    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group, this.chase.group, this.lanes.group, this.wave.group, this.track.group);
     this.wireEvents();
     this.applySettings();
     this.world.reset(this.opts.seed ?? 7, 'attract', 'summit');
@@ -197,6 +199,7 @@ export class GameStateManager {
     if (this.opts.score) this.world.score.score = this.opts.score;
     this.boarder.reset();
     this.boarder.menu = false;
+    this.boarder.cue('start');
     this.camera.menuMode = false;
     this.camera.snap();
     this.seenSlides.clear(); this.wasDanger = false; this.shoutAt = -99; this.fear = 0; this.lastLookBack = -99; this.timeScale = 1;
@@ -315,10 +318,12 @@ export class GameStateManager {
     };
     this.chase.onSlab = () => { if (this.state === 'playing') a.slab(); };
 
-    ev.on('coin', e => { a.coin(e.streak); at(e.s, e.x, e.y); fx.stars3(pose.x, pose.y, pose.z, 3, 2); });
-    ev.on('jump', e => { a.jump(e.ramp); if (e.ramp) a.flip(); this.ui.noteAction('jump'); const p = w.player; at(p.s, p.x, 0.1); fx.snow(pose.x, pose.y, pose.z, 10, 2.2, 2.2, 0.5); });
+    ev.on('coin', e => { a.coin(e.streak); if (e.streak > 0 && e.streak % 10 === 0) this.boarder.cue('pump'); at(e.s, e.x, e.y); fx.stars3(pose.x, pose.y, pose.z, 3, 2); });
+    ev.on('jump', e => { a.jump(e.ramp); this.boarder.cue('pop'); if (e.ramp) a.flip(); this.ui.noteAction('jump'); const p = w.player; at(p.s, p.x, 0.1); fx.snow(pose.x, pose.y, pose.z, 10, 2.2, 2.2, 0.5); });
     ev.on('land', e => {
       a.land(e.hard);
+      if (e.hard) this.boarder.cue('hardLand');
+      if (w.mode === 'run') this.track.land(w, e.hard);
       const p = w.player; at(p.s, p.x, 0.1);
       fx.snow(pose.x, pose.y, pose.z, e.hard ? 26 : 14, e.hard ? 4 : 2.8, 2.4, 0.6);
       if (e.hard) this.camera.jolt(0.18);
@@ -345,9 +350,9 @@ export class GameStateManager {
     });
     ev.on('trick', e => { a.trick(e.points); const p = w.player; at(p.s, p.x, p.y + 1); fx.stars3(pose.x, pose.y, pose.z, 6, 2.8); });
     ev.on('trickFail', () => { a.trickFail(); this.ui.popup('Trick missed', 'bad'); });
-    ev.on('nearMiss', () => a.nearMiss());
+    ev.on('nearMiss', () => { a.nearMiss(); this.boarder.cue('flinch'); });
     ev.on('cleanHop', () => a.cleanHop());
-    ev.on('combo', e => { if (e.multiplier > 1) a.combo(e.multiplier); });
+    ev.on('combo', e => { if (e.multiplier > 1) { a.combo(e.multiplier); this.boarder.cue('cheer'); } });
     ev.on('comboLost', () => a.comboLost());
     ev.on('powder', e => {
       a.powder();
@@ -414,6 +419,21 @@ export class GameStateManager {
     }
   }
 
+  /** A yaw for her head towards the nearest power-up or coin 3 to 18 m ahead (0 if nothing). */
+  private lookTarget(): number {
+    const w = this.world, p = w.player;
+    let best = Infinity, dx = 0, ds = 0;
+    for (const u of w.powerups.pickups) {
+      const d = u.s - p.s;
+      if (d > 3 && d < 22 && d - 8 < best) { best = d - 8; dx = u.x - p.x; ds = d; }
+    }
+    for (const c of w.coins.active) {
+      const d = c.s - p.s;
+      if (d > 3 && d < 18 && d < best && Math.abs(c.x - p.x) > 0.8) { best = d; dx = c.x - p.x; ds = d; }
+    }
+    return best === Infinity ? 0 : -Math.atan2(dx, ds) * 1.3;
+  }
+
   /**
    * The chase (0.2.0): everything that says the avalanche is coming, each frame. `close` 0..1, `running` = a live
    * run with her on her board, (`fwdX`, `fwdZ`) the way down the run here.
@@ -471,7 +491,8 @@ export class GameStateManager {
 
     // Pema: glances back now and then when it is close, shouts as it closes in, and her breath shows in the cold
     this.glanceIn -= real;
-    if (this.glanceIn <= 0) { if (close > 0.45) this.boarder.glanceBack(0.9); this.glanceIn = 3.5 + Math.random() * 4 - close * 1.5; }
+    // she looks back more often the closer it gets (0.4.0)
+    if (this.glanceIn <= 0) { if (close > 0.25) this.boarder.glanceBack(0.7 + close * 0.5); this.glanceIn = 3.2 + Math.random() * 3.5 - close * 2.2; }
     const danger = w.gap < CFG.avalanche.warn;
     if (danger && !this.wasDanger) {
       this.shoutAt = Math.min(this.shoutAt, this.clock - 7);
@@ -533,7 +554,9 @@ export class GameStateManager {
       this.entities.sync(w, this.clock);
       w.path.pose(p.s, p.x, 0, pose);
       const turbo = w.powerups.has('rush') && p.alive;
-      this.boarder.update(p, pose, w.path.gradeAt(p.s), real, this.clock, w.powerups.has('shield'), turbo);
+      // where her eyes go: the nearest power-up or coin coming up (0.4.0)
+      this.boarder.lookTo = this.state === 'playing' ? this.lookTarget() : 0;
+      this.boarder.update(p, pose, w.path.gradeAt(p.s), real, this.clock, w.powerups.has('shield'), turbo, w.powerups.has('magnet'));
       this.focus.set(pose.x, pose.y, pose.z);
       const fwdX = Math.sin(pose.heading), fwdZ = -Math.cos(pose.heading);
       // snow off the board's edge while she rides, more when she is fast, carving or on turbo wax
@@ -560,6 +583,7 @@ export class GameStateManager {
       this.wave.update(real * this.timeScale, this.clock, w, this.camera.chaseS, this.renderer.camera.position.y - pose.y, this.camera.lookBackAmount, running || (this.state === 'gameover' && w.mode === 'run'), this.effects);
       this.camera.lift = running ? this.wave.k : 0;
       this.slope.bury(w.mode === 'attract' ? -Infinity : w.avalanche.s);
+      this.track.update(w, w.mode !== 'attract' || this.state === 'menu');
       this.camera.update(real, w, this.clock);
       this.ui.lookBack(this.camera.lookBackAmount);
       const cam = this.renderer.camera.position;

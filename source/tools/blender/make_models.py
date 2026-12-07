@@ -2,6 +2,7 @@
 (art/sheets/pp_sheet_01_pema_turnaround.jpg for Pema, pp_sheet_04_obstacles.jpg for the obstacles).
 
     ../bvenv/bin/python tools/blender/make_models.py [--render]
+    ../bvenv/bin/python tools/blender/make_models.py --everest [--render]   (0.4.0: pp_everest.glb only)
 
 Writes assets/models/pp_kit.glb (every obstacle, the scenery and the finish arch) and
 assets/models/pp_pema.glb (Pema in parts, each with its origin on its joint, so the game can pose her).
@@ -805,7 +806,202 @@ def clear_objects():
             c.remove(x)
 
 
+# ============================================================ 0.4.0: the Everest route (pp_everest.glb)
+# Philip 7 Dec: "Give me 10 suggestions to make the level more realistic" -> "1, 2, and 3": rocks bedded in the
+# snow (a drift to sit them in), and the props of the real route: crevasse ladders, fixed ropes, high camps,
+# oxygen bottles, cairns with prayer flags. Yaks reuse PP_Obstacle_Yak. Own random streams, so pp_kit and
+# pp_pema come out exactly as before.
+
+ALU = mat('Alu', 0xc9d2dc, 0.3)
+ROPE_RED = mat('RopeRed', 0xd8342c, 0.7)
+ROPE_BLUE = mat('RopeBlue', 0x2f6fd8, 0.7)
+O2 = mat('Oxygen', 0xf2701c, 0.45)
+VALVE = mat('Valve', 0x5a5f66, 0.35)
+STONE = mat('Stone', 0x8a857e, 0.9)
+STONE_DARK = mat('StoneDark', 0x5f5a55, 0.9)
+PACK = mat('Pack', 0x2b5fb3, 0.7)
+
+
+def rope_between(a, b, sag, m, r=0.018, segs=12):
+    a = Vector(a); b = Vector(b)
+    pts = []
+    for i in range(segs + 1):
+        t = i / segs
+        p = a.lerp(b, t)
+        p.z -= sag * 4 * t * (1 - t)
+        pts.append(p)
+    parts = []
+    for i in range(segs):
+        p, q = pts[i], pts[i + 1]
+        d = q - p
+        o = cyl(r, d.length, (p + q) / 2, m, verts=5, smooth=False)
+        o.rotation_mode = 'QUATERNION'
+        o.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(d.normalized())
+        apply(o)
+        parts.append(o)
+    return parts
+
+
+def picket(x, y, h=0.9):
+    """An aluminium snow stake, leaning back up the slope, with a karabiner at the top."""
+    o = box((0.06, 0.03, h), (x, y, h / 2 - 0.25), ALU, rot=(0.12, 0, 0))
+    return [o, uvball(0.035, (x, y + 0.08, h - 0.27), VALVE, scale=(1, 0.5, 1.3))]
+
+
+def make_drift():
+    """A wind drift for a rock to sit in: a soft mound, piled higher on the uphill side (-Y, where the wind comes from)."""
+    rr = random.Random(300)
+    parts = []
+    for i in range(9):
+        a = i / 9 * math.tau
+        x, y = math.cos(a) * 0.85, math.sin(a) * 0.7
+        up = 1.0 + max(0.0, -y) * 0.9
+        rad = rr.uniform(0.45, 0.6)
+        parts.append(ball(rad, (x, y, 0.0), SNOW, scale=(1.2, 1.0, 0.34 * up / rad), sub=1))
+    parts.append(ball(0.9, (0, -0.55, 0.0), SNOW, scale=(1.5, 0.7, 0.5), sub=1))
+    return join('PP_Decor_Drift', parts)
+
+
+def make_ladder_crossing():
+    """Two aluminium ladders lashed end to end across a crevasse, with a handline either side on snow stakes."""
+    parts = []
+    L = 5.2
+    parts.append(box((L - 0.6, 1.25, 0.02), (0, 0, 0.012), CREVASSE))
+    for s in (-1, 1):
+        parts.append(box((L - 0.6, 0.22, 0.02), (0, s * 0.55, 0.016), ICE_DEEP))
+        for i in range(10):
+            parts.append(ball(0.2, (-L / 2 + 0.5 + i * (L - 1) / 9, s * 0.78, 0.03), SNOW, scale=(1.4, 0.8, 0.45), sub=2))
+    # ladders along X, rungs every 0.3 m, a lashing where they meet
+    for half in (-1, 1):
+        x0 = half * L / 4
+        for y in (-0.24, 0.24):
+            parts.append(box((L / 2 + 0.05, 0.05, 0.08), (x0, y, 0.1), ALU))
+        n = 8
+        for i in range(n):
+            x = x0 - L / 4 + 0.15 + i * (L / 2 - 0.3) / (n - 1)
+            parts.append(cyl(0.018, 0.5, (x, 0, 0.1), ALU, verts=6, rot=(math.pi / 2, 0, 0)))
+    for y in (-0.24, 0.24):
+        for k in range(3):
+            parts.append(cyl(0.05, 0.03, (-0.05 + k * 0.05, y, 0.1), ROPE_RED, verts=8, rot=(0, math.pi / 2, 0)))
+    # handlines
+    for s in (-1, 1):
+        for x in (-L / 2 - 0.2, L / 2 + 0.2):
+            parts += picket(x, s * 0.75, 1.3)
+        parts += rope_between((-L / 2 - 0.2, s * 0.75, 0.95), (L / 2 + 0.2, s * 0.75, 0.95), 0.35, ROPE_BLUE if s < 0 else ROPE_RED)
+    for x in (-L / 2 - 0.3, L / 2 + 0.3):
+        parts.append(ball(0.35, (x, 0, 0.04), SNOW, scale=(0.8, 2.4, 0.4), sub=2))
+    return join('PP_Decor_Ladder', parts)
+
+
+def make_fixed_rope():
+    """A fixed line down the edge of the route: three snow stakes 4.5 m apart along the run (Y), a sagging rope."""
+    parts = []
+    ys = (-4.5, 0, 4.5)
+    for y in ys:
+        parts += picket(0, y, 1.1)
+        parts.append(ball(0.22, (0, y, 0.02), SNOW, scale=(1.2, 1.2, 0.35), sub=2))
+    for a, b in ((ys[0], ys[1]), (ys[1], ys[2])):
+        parts += rope_between((0, a + 0.08, 0.83), (0, b + 0.08, 0.83), 0.3, ROPE_RED, r=0.016)
+    # the slack end trailing off into the snow
+    parts += rope_between((0, ys[2] + 0.08, 0.83), (0.3, ys[2] + 1.6, 0.02), 0.2, ROPE_RED, r=0.016, segs=6)
+    return join('PP_Decor_FixedRope', parts)
+
+
+def dome_tent(x, y, colour, s=1.0, rot=0.0):
+    parts = []
+    o = uvball(1.0, (0, 0, 0), colour, scale=(1.05 * s, 0.9 * s, 0.8 * s), seg=8, rings=6)
+    for v in o.data.vertices:
+        if v.co.z < 0:
+            v.co.z = 0
+    o.rotation_euler = (0, 0, rot); o.location = (x, y, 0); apply(o)
+    bpy.ops.object.select_all(action='DESELECT'); o.select_set(True); bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    parts.append(o)
+    # poles crossing over the dome, a dark door, guy lines out to stakes
+    for a in (0.7, -0.7):
+        bpy.ops.mesh.primitive_torus_add(major_radius=1.0 * s, minor_radius=0.02, location=(x, y, 0), rotation=(math.pi / 2, 0, a + rot))
+        t = finish(active(), STRAP)
+        for v in t.data.vertices:
+            v.co.z *= 0.82
+        parts.append(t)
+    d = Vector((math.sin(rot), -math.cos(rot), 0))
+    parts.append(box((0.5 * s, 0.04, 0.5 * s), (x + d.x * 0.86 * s, y + d.y * 0.86 * s, 0.26 * s), TENT_DARK, rot=(0.5, 0, rot)))
+    for k in range(4):
+        a = rot + math.pi / 4 + k * math.pi / 2
+        p = Vector((x + math.cos(a) * 0.75 * s, y + math.sin(a) * 0.65 * s, 0.45 * s))
+        q = Vector((x + math.cos(a) * 1.7 * s, y + math.sin(a) * 1.5 * s, 0.02))
+        parts += rope_between(p, q, 0.02, ROPE, r=0.008, segs=3)
+    parts.append(snow_cap(0.5 * s, (x, y, 0.78 * s), scale=(1.1, 0.9, 0.25), seed=int(x * 7 + y * 3) + 400))
+    return parts
+
+
+def oxygen(x, y, lean, seed):
+    """One orange oxygen bottle with a white band and a grey valve, leaning `lean` radians (over 1 = lying down)."""
+    rr = random.Random(seed)
+    bits = [cyl(0.11, 0.62, (0, 0, 0.31), O2, verts=12), cyl(0.11, 0.12, (0, 0, 0.68), O2, verts=12, r2=0.05),
+            cyl(0.035, 0.12, (0, 0, 0.79), VALVE, verts=8), box((0.12, 0.03, 0.03), (0, 0, 0.81), VALVE),
+            cyl(0.115, 0.04, (0, 0, 0.5), FLAG_WHITE, verts=12)]
+    o = join('O2_%d' % seed, bits)
+    o.rotation_euler = (lean, rr.uniform(-0.3, 0.3), rr.uniform(0, math.tau))
+    o.location = (x, y, 0.1 if lean > 1 else -0.08)
+    bpy.ops.object.select_all(action='DESELECT'); o.select_set(True); bpy.context.view_layer.objects.active = o
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    return [o]
+
+
+def make_oxygen():
+    """Spent oxygen bottles left at a rest stop, half in the snow."""
+    parts = []
+    for i, (x, y, lean) in enumerate(((0, 0, 0.15), (0.3, 0.15, 0.6), (-0.28, 0.2, 1.35), (0.1, -0.35, 1.45))):
+        parts += oxygen(x, y, lean, 500 + i)
+    for i in range(4):
+        parts.append(ball(0.3, (math.cos(i * 1.7) * 0.35, math.sin(i * 1.7) * 0.3, 0.0), SNOW, scale=(1.2, 1.0, 0.28), sub=2))
+    return join('PP_Decor_Oxygen', parts)
+
+
+def make_high_camp():
+    """A high camp: two dome tents behind a low stone windbreak, a pack and a few oxygen bottles."""
+    parts = []
+    parts += dome_tent(-1.1, 0.4, TENT, 1.0, 0.25)
+    parts += dome_tent(1.3, 0.9, YELLOW_TENT, 0.9, -0.3)
+    rr = random.Random(520)
+    for i in range(13):
+        a = math.pi * 1.1 + i / 12 * math.pi * 0.8
+        x, y = math.cos(a) * 3.0, math.sin(a) * 2.2 + 0.6
+        parts.append(rough_rock(rr.uniform(0.22, 0.32), (x, y, 0.15), STONE if i % 2 else STONE_DARK, scale=(1.3, 1, 0.8), seed=530 + i, amount=0.15, sub=1))
+        if i % 3 == 0:
+            parts.append(rough_rock(0.2, (x, y, 0.42), STONE, scale=(1.3, 1, 0.7), seed=560 + i, amount=0.15, sub=1))
+    parts.append(box((0.4, 0.28, 0.55), (0.1, -1.0, 0.27), PACK, bevel=0.06))
+    parts.append(box((0.32, 0.06, 0.25), (0.1, -1.16, 0.25), STRAP, bevel=0.02))
+    parts += oxygen(-0.5, -1.0, 0.2, 540)
+    parts += oxygen(-0.75, -0.85, 1.4, 541)
+    parts += snow_drift(5.0, 4.0, (0, 0.5, 0.02), seed=550)
+    return join('PP_Decor_HighCamp', parts)
+
+
+def make_cairn():
+    """A stone cairn with a pole on top and a string of prayer flags running down to a rock 4 m away."""
+    parts = []
+    rr = random.Random(600)
+    z = 0.0
+    for i, (r, h) in enumerate(((0.62, 0.26), (0.5, 0.24), (0.42, 0.22), (0.33, 0.2), (0.25, 0.18), (0.18, 0.15))):
+        z += h / 2
+        parts.append(rough_rock(r, (rr.uniform(-0.05, 0.05), rr.uniform(-0.05, 0.05), z), STONE if i % 2 else STONE_DARK, scale=(1.1, 1.0, h / r * 0.8), seed=610 + i, amount=0.12, sub=1))
+        z += h / 2
+    parts.append(cyl(0.035, 1.8, (0, 0, z + 0.8), WOOD, verts=6))
+    parts.append(box((0.03, 0.4, 0.28), (0, 0.22, z + 1.5), RED))
+    parts += flag_string((0, 0, z + 1.65), (0, 4.2, 0.35), 0.45, FLAGS, size=(0.24, 0.3), count=11)
+    parts.append(rough_rock(0.28, (0, 4.25, 0.12), STONE_DARK, seed=640, sub=1))
+    parts += snow_drift(1.6, 1.4, (0, 0, 0.02), seed=650)
+    return join('PP_Decor_Cairn', parts)
+
+
 def main():
+    if '--everest' in sys.argv:
+        ev = [make_drift(), make_ladder_crossing(), make_fixed_rope(), make_oxygen(), make_high_camp(), make_cairn()]
+        export('pp_everest.glb', ev)
+        if RENDER:
+            render_each(ev, 'everest_')
+        return
     kit = [make_log(), make_rocks(), make_ice(), make_sledge(), make_crevasse(), make_flagline(), make_ice_arch(), make_bough(),
            make_boulder(), make_serac(), make_pine(), make_chorten(), make_tent(), make_yak(), make_kicker(), make_powder(),
            make_pine('PP_Decor_PineTall', 1.35, seed=61), make_boulder('PP_Decor_Outcrop', seed=45, size=2.2), make_serac('PP_Decor_Serac', seed=55, size=1.8),

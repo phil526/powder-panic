@@ -42,6 +42,33 @@ export function snowHeight(s: number, x: number): number {
   return S.bankHeight + out * 0.32 + (noise(s / 30 + side, out / 25) - 0.5) * 10 * Math.min(1, out / 30);
 }
 
+const GRID_X: number[] = (() => {
+  const S = CFG.slope, xs: number[] = [];
+  for (let i = 0; i <= 6; i++) xs.push(-S.piste + (2 * S.piste * i) / 6);
+  const out: number[] = [];
+  for (let i = 1; i <= 10; i++) out.push(S.piste + ((S.bank - S.piste) * i) / 10);
+  for (const o of SKIRT) out.push(S.bank + o);
+  return [...out.map(x => -x).reverse(), ...xs, ...out];
+})();
+
+/**
+ * The height of the snow as it is actually drawn (0.4.0): the mesh is a grid of triangles, so between its
+ * vertices it is lower or higher than `snowHeight` (by metres out on the snowfield). Things that stand on the
+ * snow use this, so nothing floats above a hollow or hides under a bump.
+ */
+export function groundHeight(s: number, x: number): number {
+  const r0 = Math.floor(s / ROW) * ROW, t = (s - r0) / ROW;
+  let i = 0;
+  while (i < GRID_X.length - 2 && GRID_X[i + 1] < x) i++;
+  const x0 = GRID_X[i], x1 = GRID_X[i + 1], u = clamp01((x - x0) / (x1 - x0));
+  const ha = snowHeight(r0, x0), hb = snowHeight(r0, x1), hc = snowHeight(r0 + ROW, x0), hd = snowHeight(r0 + ROW, x1);
+  // the two triangles of each cell: (a, b, c) and (b, d, c)
+  return u + t <= 1 ? ha + u * (hb - ha) + t * (hc - ha) : hd + (1 - u) * (hc - hd) + (1 - t) * (hb - hd);
+}
+const clamp01 = (v: number) => v < 0 ? 0 : v > 1 ? 1 : v;
+/** Scenery that sits in a drift of snow (0.4.0). */
+const DRIFTED = new Set(['PP_Decor_Outcrop', 'PP_Obstacle_Rocks', 'PP_Obstacle_Boulder', 'PP_Decor_Serac', 'PP_Obstacle_Serac', 'PP_Obstacle_Ice']);
+
 /** Track space to world space within one segment (it does not look at the neighbours, so it can be built early). */
 function poseIn(ch: Chunk, s: number, x: number, y: number, out: THREE.Vector3): number {
   localPoint(ch.k, s - ch.s0, x, tmp);
@@ -385,7 +412,21 @@ export class SlopeView {
     const put = (name: string, s: number, x: number, scale: number, turn = 0, sink = 0.25, tint = 1) => {
       const geo = this.assets.part(name);
       if (!geo) return;
-      const h = snowHeight(s, x);
+      // 0.4.0: stand on the snow as it is drawn, at the lowest point under the footprint, so nothing floats
+      const bb = geo.boundingBox!;
+      const r = Math.min(4, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) * 0.3 * scale);
+      let h = groundHeight(s, x);
+      for (const [ds, dx] of [[r, 0], [-r, 0], [0, r], [0, -r]]) h = Math.min(h, groundHeight(s + ds, x + dx));
+      // rocks and ice sit in a drift of snow, piled up on the uphill side
+      if (DRIFTED.has(name)) {
+        const dg = this.assets.part('PP_Decor_Drift');
+        if (dg) {
+          const dh = poseIn(ch, s, x, h - 0.05, v);
+          q.setFromAxisAngle(up, -dh); sc.set(scale * Math.max(1, r * 1.1), scale * 1.1, scale * Math.max(1, r * 1.1));
+          m.compose(v, q, sc);
+          merge.add(dg, m, 1);
+        }
+      }
       const head = poseIn(ch, s, x, h - sink * scale, v);
       q.setFromAxisAngle(up, -head + turn);
       sc.setScalar(scale);
@@ -401,6 +442,23 @@ export class SlopeView {
     const along = () => [0, L] as const;
     const [a, b] = along();
     const late = ch.feature === 'finish' || ch.feature === 'runout';
+    // 0.4.0, the Everest route (Philip: "more realistic"): chances per segment of a fixed rope down the edge of
+    // the run, a cairn with prayer flags, oxygen bottles, a high camp, a ladder over a crevasse, a yak train
+    const everest = (rope: number, cairn: number, o2: number, camp: number, ladder: number, yaks: number) => {
+      if (rng.chance(rope)) {
+        const side = rng.chance(0.5) ? -1 : 1, s0 = ch.s0 + rng.range(6, L - 6);
+        put('PP_Decor_FixedRope', s0, side * (S.piste + rng.range(1.2, 2.2)), 1, rng.range(-0.08, 0.08), 0.05);
+      }
+      if (rng.chance(cairn)) onBank('PP_Decor_Cairn', 2.5, 12, a, b);
+      if (rng.chance(o2)) onBank('PP_Decor_Oxygen', 1.2, 6, a, b);
+      if (rng.chance(camp)) onBank('PP_Decor_HighCamp', 5, 16, a, b, false);
+      if (rng.chance(ladder)) onBank('PP_Decor_Ladder', 3, 12, a, b, false);
+      if (rng.chance(yaks)) {
+        // a string of three yaks plodding down beside the run
+        const side = rng.chance(0.5) ? -1 : 1, x0 = side * (S.piste + rng.range(4, 9)), s0 = ch.s0 + rng.range(8, L - 10);
+        for (let k = 0; k < 3; k++) put('PP_Obstacle_Yak', s0 + k * 3.2, x0 + rng.range(-0.4, 0.4), rng.range(0.85, 1.0), Math.PI + rng.range(-0.2, 0.2), 0.08);
+      }
+    };
     const nearCamp = late || (ch.zone === 'forest' && world.finishS < Infinity);
 
     // ---- 0.3.0: marker poles down both edges of the run every 10 m, fence posts, and a pair of race gates
@@ -426,6 +484,7 @@ export class SlopeView {
 
     switch (ch.zone) {
       case 'summit':
+        everest(0.45, 0.35, 0.2, 0.15, 0, 0);
         for (let i = 0; i < 3; i++) onBank('PP_Decor_Outcrop', 3, 22, a, b);
         if (rng.chance(0.6)) onBank('PP_Decor_Serac', 6, 24, a, b);
         for (let i = 0; i < 2; i++) onBank('PP_Obstacle_Rocks', 1.5, 8, a, b);
@@ -433,12 +492,14 @@ export class SlopeView {
         for (let i = 0; i < 2; i++) put('PP_Decor_Outcrop', ch.s0 + rng.range(a, b), (rng.chance(0.5) ? -1 : 1) * (S.bank + rng.range(10, 60)), rng.range(2.5, 4.5), rng.range(-3, 3), 0.6);
         break;
       case 'icefall':
+        everest(0.35, 0, 0, 0, 0.55, 0);
         for (let i = 0; i < 4; i++) onBank('PP_Decor_Serac', 3, 24, a, b);
         for (let i = 0; i < 2; i++) onBank('PP_Obstacle_Serac', 2, 14, a, b);
         for (let i = 0; i < 2; i++) onBank('PP_Obstacle_Ice', 1, 6, a, b, false);
         for (let i = 0; i < 2; i++) put('PP_Decor_Serac', ch.s0 + rng.range(a, b), (rng.chance(0.5) ? -1 : 1) * (S.bank + rng.range(8, 50)), rng.range(2, 3.5), rng.range(-3, 3), 0.6);
         break;
       case 'snowfield':
+        everest(0.2, 0.4, 0.25, 0.3, 0, 0.15);
         if (rng.chance(0.7)) onBank('PP_Decor_Outcrop', 4, 22, a, b);
         if (rng.chance(0.3)) onBank('PP_Decor_Tents', 6, 18, a, b, false);
         if (rng.chance(0.45)) onBank('PP_Obstacle_Chorten', 3, 14, a, b, false);
@@ -447,6 +508,7 @@ export class SlopeView {
         put('PP_Decor_Outcrop', ch.s0 + rng.range(a, b), (rng.chance(0.5) ? -1 : 1) * (S.bank + rng.range(10, 60)), rng.range(2, 3.5), rng.range(-3, 3), 0.6);
         break;
       case 'forest':
+        everest(0, 0.1, 0, 0, 0, nearCamp ? 0.7 : 0.25);
         for (let i = 0; i < 7; i++) onBank('PP_Decor_PineTall', 2.5, 26, a, b);
         for (let i = 0; i < 3; i++) onBank('PP_Obstacle_Pine', 1.5, 12, a, b);
         if (rng.chance(nearCamp ? 0.8 : 0.2)) onBank('PP_Decor_HouseSmall', 6, 20, a, b, false);
@@ -464,6 +526,7 @@ export class SlopeView {
       put('PP_Decor_Tents', ch.s0 + L * 0.8, S.piste + 5, 1.1, -0.5, 0.2);
       put('PP_Decor_FlagLine', ch.s0 + L * 0.85, 0, 1, 0, 0);
     }
+    if (ch.feature === 'runout' || ch.feature === 'finish') everest(0, 0, 0, 0, 0, 0.8);
     if (ch.feature === 'runout') {
       const k = ch.index % 3;
       put(k === 0 ? 'PP_Decor_Monastery' : 'PP_Decor_House', ch.s0 + rng.range(5, 35), (k === 1 ? -1 : 1) * (S.piste + rng.range(9, 16)), 1, rng.range(-0.4, 0.4), 0.3);

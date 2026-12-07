@@ -8,7 +8,7 @@ import { clamp, damp } from '../core/rng';
 import type { InputFrame } from '../core/types';
 import { ObstacleManager, type Obstacle } from './ObstacleManager';
 
-export type TrickId = 'indy' | 'method' | 'spin360' | 'backflip' | 'cork' | 'frontflip';
+export type TrickId = 'indy' | 'method' | 'spin360' | 'backflip' | 'cork' | 'frontflip' | 'nose' | 'tail' | 'spin540';
 
 export class PlayerController {
   s = 0; x = 0; y = 0;
