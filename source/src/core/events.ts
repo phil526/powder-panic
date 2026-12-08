@@ -36,6 +36,8 @@ export interface GameEvents {
   finish: { score: number; distance: number; coins: number; time: number };
   /** A heart given back (a new part of the mountain). */
   heart: { hearts: number };
+  /** 0.9.0: a set piece: `warn` as it comes into view, `go` as it springs, `done` once she is through. */
+  setPiece: { kind: string; phase: 'warn' | 'go' | 'done' };
   /** A yak in the next lane bellowed. */
   yak: {};
 }

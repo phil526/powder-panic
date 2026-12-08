@@ -10,6 +10,7 @@ import { AvalancheView } from '../render/AvalancheView';
 import { BoarderView } from '../render/BoarderView';
 import { CameraController } from '../render/CameraController';
 import { ChaseFX } from '../render/ChaseFX';
+import { SetPieceFX } from '../render/SetPieceFX';
 import { LaneFX } from '../render/LaneFX';
 import { WaveFX } from '../render/WaveFX';
 import { TrackFX } from '../render/TrackFX';
@@ -87,6 +88,7 @@ export class GameStateManager {
   private lensAcc = 0;
   private blur = 0;
   private chase!: ChaseFX;
+  private setFx!: SetPieceFX;
   private lanes!: LaneFX;
   private wave!: WaveFX;
   private track = new TrackFX();
@@ -189,9 +191,10 @@ export class GameStateManager {
     this.boarder = new BoarderView(this.assets, m);
     this.avalanche = new AvalancheView(this.assets.art, this.assets);
     this.chase = new ChaseFX(m, this.assets);
+    this.setFx = new SetPieceFX(m, this.assets);
     this.lanes = new LaneFX();
     this.wave = new WaveFX(this.assets.art, this.assets);
-    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group, this.chase.group, this.lanes.group, this.wave.group, this.track.group);
+    this.renderer.scene.add(this.slope.group, this.entities.group, this.boarder.root, this.avalanche.group, this.effects.group, this.chase.group, this.lanes.group, this.wave.group, this.track.group, this.setFx.group);
     this.wireEvents();
     this.applySettings();
     this.world.reset(this.opts.seed ?? 7, 'attract', 'summit');
@@ -332,6 +335,34 @@ export class GameStateManager {
       if (Math.random() < 0.35) say(SHOUTS.crack, 6);
     };
     this.chase.onSlab = () => { if (this.state === 'playing') a.slab(); };
+
+    // 0.9.0 set pieces: what Pema shouts, the sounds, the camera
+    const yell = (text: string) => { if (this.state !== 'playing' || !w.player.alive) return; this.shoutAt = this.clock; this.ui.shout(text); };
+    this.setFx.onImpact = (kind, amount) => {
+      if (this.state !== 'playing') return;
+      this.camera.jolt(amount); pad.rumble(amount, amount * 1.4, 260); buzz(60);
+      if (kind === 'pine') a.smash(); else a.crack();
+    };
+    ev.on('setPiece', e => {
+      if (e.kind === 'crevasse') {
+        if (e.phase === 'warn') { a.crack(); yell("The ground's splitting!"); }
+        if (e.phase === 'go') { this.ui.popup('JUMP THE CREVASSE!', 'bad'); a.slab(); pad.rumble(0.5, 0.8, 500); }
+        if (e.phase === 'done') yell('Made it!');
+      } else if (e.kind === 'bridge') {
+        if (e.phase === 'warn') { yell('Ice bridge! Stay in the middle!'); this.ui.popup('STAY IN THE MIDDLE', 'info'); a.crack(); }
+        if (e.phase === 'done') {
+          a.slab(); this.camera.jolt(0.3); pad.rumble(0.9, 0.9, 700);
+          if (this.clock - this.lastLookBack > 4) { this.lastLookBack = this.clock; this.camera.lookBack(1.8); this.boarder.glanceBack(1.3); }
+          yell("It's falling in behind me!");
+        }
+      } else if (e.kind === 'slides') {
+        if (e.phase === 'warn') { yell('Both sides! Middle!'); this.ui.popup('MIDDLE LANE!', 'bad'); a.slide(); }
+        if (e.phase === 'go') a.slide();
+      } else if (e.kind === 'pine') {
+        if (e.phase === 'warn') { a.crack(); yell('That tree is coming down!'); }
+        if (e.phase === 'go') { a.crack(); this.ui.popup('JUMP THE TREE!', 'bad'); yell('Timber!'); }
+      }
+    });
 
     ev.on('coin', e => { a.coin(e.streak); if (e.streak > 0 && e.streak % 10 === 0) this.boarder.cue('pump'); at(e.s, e.x, e.y); fx.stars3(pose.x, pose.y, pose.z, 3, 2); });
     ev.on('jump', e => { a.jump(e.ramp); this.boarder.cue('pop'); if (e.ramp) a.flip(); this.ui.noteAction('jump'); const p = w.player; at(p.s, p.x, 0.1); fx.snow(pose.x, pose.y, pose.z, 10, 2.2, 2.2, 0.5); });
@@ -660,6 +691,7 @@ export class GameStateManager {
       // ---- views follow the simulation
       this.slope.sync(w);
       this.entities.sync(w, this.clock);
+      this.setFx.update(real * this.timeScale, w, this.effects);
       w.path.pose(p.s, p.x, 0, pose);
       const turbo = w.powerups.has('rush') && p.alive;
       // where her eyes go: the nearest power-up or coin coming up (0.4.0)
