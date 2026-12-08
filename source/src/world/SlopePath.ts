@@ -38,6 +38,18 @@ export interface Chunk {
   zone: ZoneId;
   variant: number;
   feature: ChunkFeature;
+  /** 0.8.0 rollers: how tall the dips and crests are (m) at the start and the end of this chunk. */
+  rollA: number; rollB: number;
+}
+
+/** 0.8.0: metres from one roller crest to the next. */
+export const ROLL_WAVE = 36;
+const ROLL_K = (2 * Math.PI) / ROLL_WAVE;
+
+/** The rollers' height above the chunk's straight slope at `s` (the same function everywhere, so chunks meet). */
+export function rollHeight(ch: Chunk, s: number): number {
+  const t = (s - ch.s0) / CFG.slope.chunkLength;
+  return (ch.rollA + (ch.rollB - ch.rollA) * t) * Math.sin(s * ROLL_K);
 }
 
 export function curvatureOf(kind: ChunkKind): number {
@@ -58,22 +70,23 @@ const tmp = { x: 0, z: 0, heading: 0 };
 export class SlopePath {
   readonly chunks: Chunk[] = [];
   private nextIndex = 0;
-  private endX = 0; private endZ = 0; private endH = 0; private endE = 0;
+  private endX = 0; private endZ = 0; private endH = 0; private endE = 0; private endRoll = 0;
 
   reset(): void {
     this.chunks.length = 0;
     this.nextIndex = 0;
-    this.endX = 0; this.endZ = 0; this.endH = 0; this.endE = 0;
+    this.endX = 0; this.endZ = 0; this.endH = 0; this.endE = 0; this.endRoll = 0;
   }
 
   get endS(): number { return this.nextIndex * CFG.slope.chunkLength; }
   get endHeading(): number { return this.endH; }
   get count(): number { return this.nextIndex; }
 
-  append(kind: ChunkKind, zone: ZoneId, variant: number, feature: ChunkFeature, grade = CFG.slope.grade): Chunk {
+  append(kind: ChunkKind, zone: ZoneId, variant: number, feature: ChunkFeature, grade = CFG.slope.grade, roll = 0): Chunk {
     const L = CFG.slope.chunkLength;
     const k = curvatureOf(kind);
-    const chunk: Chunk = { index: this.nextIndex, s0: this.nextIndex * L, kind, k, x0: this.endX, z0: this.endZ, h0: this.endH, e0: this.endE, grade, zone, variant, feature };
+    const chunk: Chunk = { index: this.nextIndex, s0: this.nextIndex * L, kind, k, x0: this.endX, z0: this.endZ, h0: this.endH, e0: this.endE, grade, zone, variant, feature, rollA: this.endRoll, rollB: roll };
+    this.endRoll = roll;
     this.chunks.push(chunk);
     this.nextIndex++;
     localPoint(k, L, 0, tmp);
@@ -103,11 +116,21 @@ export class SlopePath {
   /** Height of the snow on the centre line at `s`. */
   elevation(s: number): number {
     const ch = this.chunkAt(s);
-    return ch.e0 - ch.grade * (s - ch.s0);
+    return ch.e0 - ch.grade * (s - ch.s0) + rollHeight(ch, s);
   }
 
-  /** The slope under `s`, as a downhill grade (drop per metre). */
-  gradeAt(s: number): number { return this.chunkAt(s).grade; }
+  /** The slope under `s`, as a downhill grade (drop per metre), rollers included. */
+  gradeAt(s: number): number {
+    const ch = this.chunkAt(s), L = CFG.slope.chunkLength, t = (s - ch.s0) / L;
+    const amp = ch.rollA + (ch.rollB - ch.rollA) * t;
+    return ch.grade - (amp * ROLL_K * Math.cos(s * ROLL_K) + (ch.rollB - ch.rollA) / L * Math.sin(s * ROLL_K));
+  }
+
+  /** 0.8.0: how sharply the snow bends up (+) or over (-) at `s` along the run (second derivative of its height). */
+  rollCurv(s: number): number {
+    const ch = this.chunkAt(s), t = (s - ch.s0) / CFG.slope.chunkLength;
+    return -(ch.rollA + (ch.rollB - ch.rollA) * t) * ROLL_K * ROLL_K * Math.sin(s * ROLL_K);
+  }
 
   /** Track space to world space. `y` is height above the snow. */
   pose(s: number, x: number, y: number, out: Pose): Pose {
@@ -116,7 +139,7 @@ export class SlopePath {
     const c = Math.cos(ch.h0), sn = Math.sin(ch.h0);
     out.x = ch.x0 + tmp.x * c - tmp.z * sn;
     out.z = ch.z0 + tmp.x * sn + tmp.z * c;
-    out.y = ch.e0 - ch.grade * (s - ch.s0) + y;
+    out.y = ch.e0 - ch.grade * (s - ch.s0) + rollHeight(ch, s) + y;
     out.heading = ch.h0 + tmp.heading;
     return out;
   }

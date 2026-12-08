@@ -28,6 +28,8 @@ export class CameraController {
   /** 0.7.0: a sideways shove of the camera (a near miss), and a quick widening of the view (a near miss, Rush). */
   private nudgeX = 0;
   private punch = 0;
+  /** 0.8.0: the camera's lean into carves and bends (radians, + leans left). */
+  private roll = 0;
   /** 0..1 eased speed, for the speed camera. */
   speedT = 0;
   /** Where the chase camera sits along the run (0.3.0, the wave is drawn just in front of it). */
@@ -138,6 +140,12 @@ export class CameraController {
       this.camera.position.y += Math.cos(time * 61) * buzz * 0.8;
     }
     this.camera.lookAt(this.look);
+    // 0.8.0 (Philip: "camera leans into carves"): the picture tilts into each lane change and each bend of the run,
+    // like a racing game; more the faster she goes. Off with Settings > Speed effects.
+    const k = world.path.chunkAt(p.s).k;
+    const lean = this.tremble && p.alive ? clamp(-(p.vx * 0.022 + k * p.speed * p.speed * 0.014), -0.15, 0.15) * (1 - m) * (1 - lb) : 0;
+    this.roll = damp(this.roll, lean, 4, dt);
+    if (Math.abs(this.roll) > 1e-4) this.camera.rotateZ(this.roll);
 
     // ---- field of view: wider in landscape is not needed, so narrow it; open up with speed
     const base = lerp(C.fov, C.fovLandscape, wide);

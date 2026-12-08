@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { CFG } from '../core/config';
 import { Rng } from '../core/rng';
-import { localPoint, type Chunk } from '../world/SlopePath';
+import { localPoint, rollHeight, type Chunk } from '../world/SlopePath';
 import type { World } from '../world/World';
 import type { Assets } from './assets';
 import { atmos } from './Atmos';
@@ -70,11 +70,17 @@ const clamp01 = (v: number) => v < 0 ? 0 : v > 1 ? 1 : v;
 /** Scenery that sits in a drift of snow (0.4.0). */
 const DRIFTED = new Set(['PP_Decor_Outcrop', 'PP_Obstacle_Rocks', 'PP_Obstacle_Boulder', 'PP_Decor_Serac', 'PP_Obstacle_Serac', 'PP_Obstacle_Ice']);
 
+/** 0.8.0: whether a chunk is part of a tight corridor (pairs of chunks, about a third of the run). */
+export function corridorAt(index: number, seed: number): boolean {
+  const i = index >> 1;
+  return hash(Math.floor(hash(Math.imul(i, 2654435761), seed * 40503 + 17) * 1e6), i + seed) < 0.33;
+}
+
 /** Track space to world space within one segment (it does not look at the neighbours, so it can be built early). */
 function poseIn(ch: Chunk, s: number, x: number, y: number, out: THREE.Vector3): number {
   localPoint(ch.k, s - ch.s0, x, tmp);
   const c = Math.cos(ch.h0), sn = Math.sin(ch.h0);
-  out.set(ch.x0 + tmp.x * c - tmp.z * sn, ch.e0 - ch.grade * (s - ch.s0) + y, ch.z0 + tmp.x * sn + tmp.z * c);
+  out.set(ch.x0 + tmp.x * c - tmp.z * sn, ch.e0 - ch.grade * (s - ch.s0) + rollHeight(ch, s) + y, ch.z0 + tmp.x * sn + tmp.z * c);
   return ch.h0 + tmp.heading;
 }
 
@@ -530,6 +536,25 @@ export class SlopeView {
           merge.add(bendAlong(fence, ch, s, side * (S.piste + 0.4), (s1 - s) / 6.5), IDENTITY);
         } else for (const d of [0, 3.25, 6.5]) {
           if (s + d < ch.s0 + L - 0.5) kit(FENCE_POST, s + d, side * (S.piste + 0.4));
+        }
+      }
+    }
+
+    // ---- 0.8.0 (Philip: "tight corridors"): stretches of about 80 m where pines, ice walls or seracs crowd right up
+    // to the fence on both sides, so the speed shows against them streaming past
+    if (!late && ch.index > 2 && corridorAt(ch.index, world.seed)) {
+      const crng = new Rng((ch.index + 3) * 104729 ^ world.seed);
+      const kinds: Record<string, [string, number, number, number][]> = {
+        // model, spacing (m), scale min, scale max
+        summit: [['PP_Decor_Outcrop', 7, 0.55, 0.85], ['PP_Decor_Serac', 9, 0.6, 0.9]],
+        icefall: [['PP_Decor_Serac', 5.5, 0.7, 1.05], ['PP_Obstacle_Ice', 7, 1.3, 1.8]],
+        snowfield: [['PP_Decor_PineTall', 5, 0.8, 1.15], ['PP_Decor_Outcrop', 12, 0.5, 0.7]],
+        forest: [['PP_Decor_PineTall', 4.2, 0.85, 1.3]],
+      };
+      for (const side of [-1, 1]) for (const [name, gap, lo, hi] of kinds[ch.zone]) {
+        for (let s = ch.s0 + crng.range(0, gap); s < ch.s0 + L; s += gap * crng.range(0.8, 1.2)) {
+          const near = name === 'PP_Decor_Outcrop' || name === 'PP_Obstacle_Ice' ? 1.6 : 2.2;
+          put(name, s, side * (S.piste + near + crng.range(0, 1.8)), crng.range(lo, hi), crng.range(-Math.PI, Math.PI), 0.3);
         }
       }
     }
