@@ -38,6 +38,8 @@ export const OBSTACLES: Record<string, ObstacleDef> = {
   yak: def('yak', 'Yak', 'avoid', 2.3, 1.5, 0, 1.9),
   // a side slide: snow pouring off the bank from a gully into an outer lane (0.2.0, the chase). Too tall to hop.
   slide: def('slide', 'Side slide', 'avoid', 7, 2.6, 0, 2.6),
+  // 0.9.0 set piece: the open chasm either side of the ice bridge (only the middle lane crosses)
+  chasm: def('chasm', 'Ice chasm', 'avoid', 30, 2.8, 0, 0.5),
   // launch
   kicker: def('kicker', 'Snow kicker', 'ramp', 3.4, 2.4, 0, 1.05),
   // harmless: fresh powder to plough through

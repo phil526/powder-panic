@@ -181,6 +181,13 @@ export class World {
     }
 
     this.obstacles.generate(ahead);
+    // 0.9.0 set pieces: tell everyone as each one comes into view, springs, and is behind her
+    if (this.mode === 'run' && p.alive) for (const sp of this.obstacles.setPieces) {
+      const d = sp.s - p.s;
+      if (!sp.warned && d < 75) { sp.warned = true; this.events.emit('setPiece', { kind: sp.kind, phase: 'warn' }); }
+      if (!sp.started && d < (sp.kind === 'bridge' ? 2 : 36)) { sp.started = true; this.events.emit('setPiece', { kind: sp.kind, phase: 'go' }); }
+      if (!sp.done && p.s > sp.end + 3) { sp.done = true; this.events.emit('setPiece', { kind: sp.kind, phase: 'done' }); }
+    }
     // kept until the avalanche has swallowed them (they tumble into it behind her), but never long past her
     this.obstacles.trim(Math.min(p.s - 25, Math.max(p.s - 70, this.avalanche.s - 10)));
 

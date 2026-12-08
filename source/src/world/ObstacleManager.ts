@@ -11,7 +11,7 @@ import { CFG, LANE_X } from '../core/config';
 import { Rng } from '../core/rng';
 import type { CollectableManager } from './CollectableManager';
 import type { DifficultyManager } from './DifficultyManager';
-import type { SlopePath } from './SlopePath';
+import type { SlopePath, ZoneId } from './SlopePath';
 import { AFTER_RAMP_IDS, OBSTACLES, ZONE_POOLS, type ObstacleDef } from './obstacleDefs';
 
 export interface Obstacle {
@@ -22,7 +22,26 @@ export interface Obstacle {
   hit: boolean; passed: boolean;
   smashed: boolean;
   variant: number;
+  /** 0.9.0: part of a set piece, drawn by the set piece itself (not by the obstacle views). */
+  scripted?: boolean;
 }
+
+/**
+ * 0.9.0 (Philip: "Set-piece moments. Scripted scares"): one per part of the mountain.
+ *   crevasse (Summit Ridge): a crack races across the run and splits open into a crevasse: hop it
+ *   bridge (The Icefall): the run crosses a chasm on an ice bridge in the middle lane, which falls in behind her
+ *   slides (Prayer Flag Fields): snow pours off both banks at once, twice: the middle lane only
+ *   pine (Pine Valley): a pine topples across the whole run in front of her: hop the trunk
+ */
+export type SetPieceKind = 'crevasse' | 'bridge' | 'slides' | 'pine';
+export interface SetPiece {
+  kind: SetPieceKind; zone: ZoneId;
+  s: number; end: number;
+  /** Which bank it comes from (-1 left, 1 right), where that matters. */
+  side: number;
+  warned: boolean; started: boolean; done: boolean;
+}
+export const SET_PIECE: Record<ZoneId, SetPieceKind> = { summit: 'crevasse', icefall: 'bridge', snowfield: 'slides', forest: 'pine' };
 
 export interface Row {
   s: number; end: number;
@@ -50,6 +69,10 @@ export class ObstacleManager {
   private prevEnd = 0;
   /** Nothing is placed at or beyond this point (the finish at base camp). */
   stopAt = Infinity;
+  readonly setPieces: SetPiece[] = [];
+  private setDone = new Set<ZoneId>();
+  private zoneRows = 0;
+  private lastZone: ZoneId | null = null;
 
   constructor(
     private path: SlopePath,
@@ -68,6 +91,7 @@ export class ObstacleManager {
     this.lastPattern = '';
     this.prevEnd = 0;
     this.stopAt = Infinity;
+    this.setPieces.length = 0; this.setDone.clear(); this.zoneRows = 0; this.lastZone = null;
     // a welcoming trail of coins straight off the line
     for (let s = 16; s < CFG.spawn.firstRow - 16; s += CFG.spawn.coinSpacing) this.coins.add(s, 0, CFG.spawn.coinHeight);
   }
@@ -87,6 +111,7 @@ export class ObstacleManager {
     const list = this.active;
     for (let i = list.length - 1; i >= 0; i--) if (list[i].sEnd < behindS) list.splice(i, 1);
     while (this.rows.length && this.rows[0].end < behindS) this.rows.shift();
+    while (this.setPieces.length && this.setPieces[0].end < behindS - 60) this.setPieces.shift();
   }
 
   private pickPattern(tier: number): string {
@@ -107,6 +132,9 @@ export class ObstacleManager {
     const tier = this.difficulty.tier(s);
     const zone = this.path.chunkAt(s).zone;
     const pool = ZONE_POOLS[zone];
+    if (zone !== this.lastZone) { this.lastZone = zone; this.zoneRows = 0; }
+    this.zoneRows++;
+    if (!this.setDone.has(zone) && this.zoneRows >= (zone === 'summit' ? 7 : 4) && s > 220 && s + 160 < this.stopAt) { this.buildSetPiece(zone, s, speedHere); return; }
 
     const pattern = this.pickPattern(tier).split('');
     // side slides are an event, not the furniture: most patterns that could have one get a solid block instead
@@ -153,6 +181,45 @@ export class ObstacleManager {
       const v = Math.max(speedHere, CFG.player.rampMinSpeed);
       this.cursor = Math.max(this.cursor, ramp.sEnd + v * air + gap * 0.75);
     }
+  }
+
+  /** 0.9.0: a set piece in place of an ordinary row, with room before and after it. */
+  private buildSetPiece(zone: ZoneId, at: number, speedHere: number): void {
+    const rng = this.rng;
+    const kind = SET_PIECE[zone];
+    this.setDone.add(zone);
+    const s = at + 12;
+    const row: Row = { s, end: s, cells: [null, null, null], safe: [true, true, true] };
+    let pattern = ['.', '.', '.'];
+    const scripted = (id: string, lane: number, sStart = s) => { const ob = this.place(id, sStart, lane); ob.scripted = true; return ob; };
+    if (kind === 'crevasse' || kind === 'pine') {
+      for (let lane = 0; lane < 3; lane++) row.cells[lane] = scripted(kind === 'crevasse' ? 'crevasse' : 'log', lane);
+      pattern = kind === 'crevasse' ? ['G', 'G', 'G'] : ['L', 'L', 'L'];
+    } else if (kind === 'bridge') {
+      row.cells[0] = scripted('chasm', 0); row.cells[2] = scripted('chasm', 2);
+      row.safe = [false, true, false];
+      pattern = ['F', '.', 'F'];
+    } else {
+      row.cells[0] = this.place('slide', s, 0); row.cells[2] = this.place('slide', s, 2);
+      row.safe = [false, true, false];
+      pattern = ['S', '.', 'S'];
+    }
+    for (const c of row.cells) if (c) row.end = Math.max(row.end, c.sEnd);
+    this.rows.push(row);
+    this.placeCoins(row, pattern, speedHere, this.prevEnd);
+    let end = row.end;
+    if (kind === 'slides') {
+      // and again a little further on, from both sides
+      const s2 = row.end + 9;
+      const row2: Row = { s: s2, end: s2, cells: [this.place('slide', s2, 0), null, this.place('slide', s2, 2)], safe: [false, true, false] };
+      row2.end = Math.max(row2.cells[0]!.sEnd, row2.cells[2]!.sEnd);
+      this.rows.push(row2);
+      for (let cs = row.end; cs < row2.end; cs += CFG.spawn.coinSpacing) this.coins.add(cs, 0, CFG.spawn.coinHeight);
+      end = row2.end;
+    }
+    this.setPieces.push({ kind, zone, s, end, side: rng.chance(0.5) ? -1 : 1, warned: false, started: false, done: false });
+    this.prevEnd = end;
+    this.cursor = end + Math.max(26, speedHere * this.difficulty.gapTime(s) * 1.4);
   }
 
   /** Put one obstacle on the run; `sStart` is its near end. Public so tests and tools can build a run by hand. */

@@ -172,6 +172,7 @@ export class EntityViews {
     // ---- obstacles
     const seen = new Set<number>();
     for (const ob of world.obstacles.active) {
+      if (ob.scripted) continue;     // 0.9.0: drawn by its set piece
       seen.add(ob.id);
       let view = this.obstacleViews.get(ob.id);
       if (!view) { view = this.take(ob.def.id); this.obstacleViews.set(ob.id, view); view.userData.knock = 0; view.userData.swallowed = false; }
