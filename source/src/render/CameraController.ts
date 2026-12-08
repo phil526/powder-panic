@@ -25,6 +25,11 @@ export class CameraController {
   private glanceT = 0;         // seconds left of a look to one side
   private glanceDir = 0;
   private glanceAmt = 0;
+  /** 0.7.0: a sideways shove of the camera (a near miss), and a quick widening of the view (a near miss, Rush). */
+  private nudgeX = 0;
+  private punch = 0;
+  /** 0..1 eased speed, for the speed camera. */
+  speedT = 0;
   /** Where the chase camera sits along the run (0.3.0, the wave is drawn just in front of it). */
   chaseS = 0;
   /** 0..1: the avalanche wave is up behind her; the camera rises a little to show it (0.3.0). */
@@ -51,12 +56,21 @@ export class CameraController {
   /** A small, short jolt (knocks and hard landings). Deliberately subtle. */
   jolt(amount: number): void { this.shake = Math.min(0.5, this.shake + amount); }
 
+  /** 0.7.0: knock the camera a little sideways (`dir` -1 left, 1 right) and widen the view for a moment. */
+  nudge(dir: number, fov = 4): void { this.nudgeX += dir * 0.32; this.punch = Math.max(this.punch, fov); }
+
+  /** 0.7.0: widen the view for a moment (Rush starting, a surge). */
+  kick(fov: number): void { this.punch = Math.max(this.punch, fov); }
+
   /** Look to one side of the road for a moment (-1 = the left-hand pavement). */
   glance(dir: number, seconds: number): void { this.glanceDir = dir; this.glanceT = seconds; }
 
   update(dt: number, world: World, time: number): void {
     const C = CFG.camera, p = world.player;
     const speedT = clamp((p.speed - CFG.speed.start) / (CFG.speed.max - CFG.speed.start), 0, 1);
+    this.speedT = speedT;
+    this.nudgeX = damp(this.nudgeX, 0, 5, dt);
+    this.punch = damp(this.punch, 0, 4, dt);
     this.rush = damp(this.rush, world.powerups.has('rush') && p.alive ? 1 : 0, 5, dt);
 
     // ---- chase view
@@ -67,8 +81,9 @@ export class CameraController {
     const wide = clamp((this.camera.aspect - 0.75) / 0.9, 0, 1);
     // the faster the ride, the lower the camera drops towards the road: the tarmac rushes by
     this.liftY = damp(this.liftY, this.lift, 2.5, dt);
-    this.chaseS = p.s - lerp(C.back, C.backLandscape, wide) + this.rush * 0.5;
-    world.path.pose(this.chaseS, this.camX, lerp(C.height, C.heightLandscape, wide) + this.camY - speedT * 0.3 - this.rush * 0.2 + this.liftY * 0.75, pose);
+    // 0.7.0 speed camera: at full speed it tucks in closer behind her and drops towards the snow, more in a Rush
+    this.chaseS = p.s - lerp(C.back, C.backLandscape, wide) + this.rush * 0.8 + speedT * speedT * 0.7;
+    world.path.pose(this.chaseS, this.camX + this.nudgeX, lerp(C.height, C.heightLandscape, wide) + this.camY - speedT * 0.6 - this.rush * 0.35 + this.liftY * 0.75, pose);
     chasePos.set(pose.x, pose.y, pose.z);
     this.glanceT -= dt;
     this.glanceAmt = damp(this.glanceAmt, this.glanceT > 0 ? this.glanceDir : 0, this.glanceT > 0 ? 14 : 5, dt);
@@ -126,8 +141,8 @@ export class CameraController {
 
     // ---- field of view: wider in landscape is not needed, so narrow it; open up with speed
     const base = lerp(C.fov, C.fovLandscape, wide);
-    const target = base + (C.fovSpeedBoost * speedT + C.fovRushBoost * this.rush) * (1 - m) - m * 8 * wide;
-    this.fov = damp(this.fov, target, this.rush > 0.5 ? 6 : 3, dt);
+    const target = base + (C.fovSpeedBoost * speedT + C.fovRushBoost * this.rush + this.punch) * (1 - m) - m * 8 * wide;
+    this.fov = damp(this.fov, target, this.rush > 0.5 || this.punch > 0.5 ? 7 : 3, dt);
     if (Math.abs(this.camera.fov - this.fov) > 0.02) { this.camera.fov = this.fov; this.camera.updateProjectionMatrix(); }
   }
 }

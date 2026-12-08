@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import { CFG } from '../core/config';
 import type { Quality } from '../core/types';
 import type { Art } from './assets';
+import { atmos } from './Atmos';
+import { PostFX } from './PostFX';
 
 /** Mist at the foot of the panorama; the far slope fades into it. */
 export const FOG_COLOUR = 0xdbe5fe;
@@ -16,7 +18,8 @@ const RANGE_R = 1650, RANGE_TALL = 1.5;
 /** How far below eye level the mist line is, as a slope (0.14 is about 8 degrees down). */
 export const HORIZON_DROP = 0.14;
 // the sun: high, behind the camera and to the left, so the faces the player sees are lit and shadows fall ahead
-export const SUN_DIR = new THREE.Vector3(-0.5, 0.5, 0.55).normalize();   // 0.3.0: a lower sun, longer shadows across the lanes
+// 0.7.0: lower again, a golden late-afternoon sun with long shadows across the run
+export const SUN_DIR = new THREE.Vector3(-0.62, 0.34, 0.5).normalize();
 
 /** The snow surfaces painted on art sheet 5, in the order they sit in pp_art_tiles.jpg. */
 export type Surface = 'powder' | 'groomed' | 'ice' | 'rock';
@@ -37,7 +40,7 @@ function skyTexture(): THREE.Texture {
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d')!;
   const sky = g.createLinearGradient(0, 0, 0, horizon);
-  sky.addColorStop(0, '#0a4fb0'); sky.addColorStop(0.55, '#1f7ae6'); sky.addColorStop(0.88, '#8fbcf4'); sky.addColorStop(1, '#dbe5fe');
+  sky.addColorStop(0, '#0a4fb0'); sky.addColorStop(0.5, '#1f7ae6'); sky.addColorStop(0.8, '#8fbcf4'); sky.addColorStop(0.93, '#f3dcc4'); sky.addColorStop(1, '#dbe5fe');
   g.fillStyle = sky; g.fillRect(0, 0, W, horizon);
   g.fillStyle = '#dbe5fe'; g.fillRect(0, horizon, W, H - horizon);
   const t = new THREE.CanvasTexture(c);
@@ -106,6 +109,8 @@ export class Renderer {
   private range: THREE.Mesh | null = null;
   private skyClouds: THREE.Mesh[] = [];
   quality: Quality = 'medium';
+  /** Edge blur (0.7.0). */
+  readonly post: PostFX;
   maxPixelRatio = 1.5;
   pixelRatio = 1;
   /** The most lines of picture to draw (a console on a 4K television draws 1080). */
@@ -124,26 +129,28 @@ export class Renderer {
     this.scene.background = new THREE.Color(SKY_TOP);
 
     // ---- light: hard bright sun and a cool blue sky fill, as on the art sheets
-    this.hemi = new THREE.HemisphereLight(0xdcecff, 0x8ea6d6, 1.45);
+    // 0.7.0: a warm low sun against a cool sky fill, so the lit snow glows gold and the shadows go blue
+    this.hemi = new THREE.HemisphereLight(0xcfe2ff, 0x8a9fd6, 1.35);
     this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight(0xfff4e2, 2.5);
+    this.sun = new THREE.DirectionalLight(0xffcf94, 2.8);
     this.sun.shadow.mapSize.set(1024, 1024);
     const sc = this.sun.shadow.camera;
-    sc.left = -22; sc.right = 22; sc.top = 30; sc.bottom = -16; sc.near = 5; sc.far = 160;
+    sc.left = -24; sc.right = 24; sc.top = 34; sc.bottom = -18; sc.near = 5; sc.far = 180;
     this.sun.shadow.bias = -0.0008; this.sun.shadow.normalBias = 0.05;
     this.scene.add(this.sun, this.sun.target);
 
+    this.post = new PostFX(this.renderer);
     this.setQuality(mobile ? 'medium' : 'high');
   }
 
   /** Make the materials and the sky from the painted art (call once, after it has loaded). */
   build(art: Art): void {
     const snow = {} as Record<Surface, THREE.MeshLambertMaterial>;
-    SURFACES.forEach((s, i) => { snow[s] = new THREE.MeshLambertMaterial({ map: tileTexture(art.tiles, i), vertexColors: true }); });
+    SURFACES.forEach((s, i) => { snow[s] = atmos(new THREE.MeshLambertMaterial({ map: tileTexture(art.tiles, i), vertexColors: true }), s === 'rock' ? 'plain' : 'snow'); });
     this.materials = {
       snow,
-      prop: new THREE.MeshLambertMaterial({ vertexColors: true }),
-      rider: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0 }),
+      prop: atmos(new THREE.MeshLambertMaterial({ vertexColors: true }), 'decor'),
+      rider: atmos(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0 }), 'plain'),
       blob: new THREE.MeshBasicMaterial({ map: softShadow(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     };
     // the panorama on the inside of an open cylinder that travels with the camera
@@ -235,8 +242,8 @@ export class Renderer {
       m.position.set(cam.x + Math.cos(a) * R, cam.y + R * (m.userData.h as number), cam.z + Math.sin(a) * R);
     }
     this.sun.target.position.copy(focus);
-    this.sun.position.copy(focus).addScaledVector(SUN_DIR, 80);
+    this.sun.position.copy(focus).addScaledVector(SUN_DIR, 100);
   }
 
-  render(): void { this.renderer.render(this.scene, this.camera); }
+  render(): void { this.post.render(this.scene, this.camera); }
 }

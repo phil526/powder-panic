@@ -1,6 +1,6 @@
 // Central tuning values. Everything gameplay-related that is likely to be adjusted during play-testing lives here.
 
-export const VERSION = '0.6.1';
+export const VERSION = '0.7.0';
 export const GAME_NAME = 'Powder Panic';
 
 export const CFG = {
@@ -107,8 +107,8 @@ export const CFG = {
     lookHeight: 0.6,
     fov: 62,
     fovLandscape: 52, backLandscape: 7.4, heightLandscape: 3.4,
-    fovSpeedBoost: 13,
-    fovRushBoost: 9,
+    fovSpeedBoost: 17,
+    fovRushBoost: 12,
     lateralFollow: 0.6,
   },
   fog: { near: 110, far: 520 },

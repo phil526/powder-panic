@@ -11,6 +11,7 @@
 // The skeleton is walked by hand (a couple of dozen matrices), as in RUSH HOUR's RiderModel.
 
 import * as THREE from 'three';
+import { atmos } from './Atmos';
 
 const WANTED: Record<string, RegExp> = {
   hips: /^(hips|pelvis)$/i,
@@ -73,7 +74,7 @@ export class PemaModel {
       m.castShadow = true;
       m.frustumCulled = false;
       const old = m.material as THREE.MeshStandardMaterial;
-      m.material = new THREE.MeshLambertMaterial({ map: texture ?? old.map ?? null, color: 0xffffff });
+      m.material = atmos(new THREE.MeshLambertMaterial({ map: texture ?? old.map ?? null, color: 0xffffff }), 'plain');
     });
     this.triangles = tris;
     const sk = skinned as THREE.SkinnedMesh | null;
