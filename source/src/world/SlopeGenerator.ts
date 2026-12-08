@@ -8,6 +8,8 @@ import { SlopePath, zoneFor, type ChunkKind } from './SlopePath';
 
 export class SlopeGenerator {
   private rng = new Rng(1);
+  /** 0.8.0: the rollers have their own dice, so the rest of a seeded run is laid out as before. */
+  private rollRng = new Rng(2);
   private runKind: ChunkKind = 'straight';
   private runLeft = 0;
   private sinceFlags = 0;
@@ -22,6 +24,7 @@ export class SlopeGenerator {
 
   reset(seed: number, fixedZone: ReturnType<typeof zoneFor> | null = null): void {
     this.rng = new Rng(seed ^ 0x51ed27);
+    this.rollRng = new Rng(seed ^ 0x2011);
     this.path.reset();
     this.runKind = 'straight';
     this.runLeft = 3;
@@ -48,7 +51,7 @@ export class SlopeGenerator {
       // the last stretch is straight and eases off; base camp is on the flat
       const at = index - this.finishChunk;
       const grade = at < 0 ? CFG.slope.grade * 0.6 : at === 0 ? CFG.slope.grade * 0.25 : CFG.slope.runOutGrade;
-      this.path.append('straight', 'forest', 0, at === 0 ? 'finish' : at > 0 ? 'runout' : 'none', grade);
+      this.path.append('straight', 'forest', 0, at === 0 ? 'finish' : at > 0 ? 'runout' : 'none', grade, 0);
       return;
     }
     if (this.runLeft <= 0) {
@@ -72,6 +75,9 @@ export class SlopeGenerator {
     if (index >= 3 && this.sinceFlags >= 5 && zone !== 'icefall' && rng.chance(0.35)) { feature = 'flags'; this.sinceFlags = 0; }
     // a little steeper here and there: the mountain is not a ramp
     const grade = CFG.slope.grade * (index < 2 ? 0.8 : rng.range(0.85, 1.15));
-    this.path.append(this.runKind, zone, rng.int(0, 3), feature, grade);
+    // 0.8.0 (Philip: "rollers"): stretches of dips and crests between smooth ones, taller lower down the mountain
+    const r = this.rollRng;
+    const roll = index < 2 || this.fixedZone ? 0 : r.chance(0.6) ? r.range(0.9, 1.8) * (zone === 'icefall' ? 0.8 : 1) : 0;
+    this.path.append(this.runKind, zone, rng.int(0, 3), feature, grade, roll);
   }
 }

@@ -45,11 +45,15 @@ export class PlayerController {
   /** Set by the world while the rush power-up is running. */
   boosting = false;
   landSquash = 0;             // 1 just after landing, decays to 0 (view + camera use it)
+  /** 0.8.0: how sharply the snow bends at `s` (the world sets this to the run's rollers). */
+  curvAt: (s: number) => number = () => 0;
+  /** 0.8.0: true while the air came off a roller's crest (not a hop or a kicker). */
+  rollerAir = false;
 
   constructor(private events: EventBus, private obstacles: ObstacleManager) {}
 
   reset(startSpeed: number): void {
-    this.s = 0; this.x = 0; this.y = 0; this.vx = 0; this.vy = 0;
+    this.s = 0; this.x = 0; this.y = 0; this.vx = 0; this.vy = 0; this.rollerAir = false;
     this.lane = 1; this.speed = startSpeed;
     this.grounded = true; this.crouching = false; this.tucking = false; this.coasting = false;
     this.hearts = CFG.player.hearts; this.invulnerable = 0; this.alive = true; this.crashTime = 0;
@@ -107,6 +111,10 @@ export class PlayerController {
     this.s += this.speed * dt;
 
     // ---- crouch
+    // a roller's skip never gets in the way: duck or hop out of it as if she were on the snow
+    if (this.rollerAir && (input.crouch || input.jump) && this.y < 0.8) {
+      this.y = 0; this.vy = 0; this.grounded = true; this.rollerAir = false;
+    }
     if (input.crouch) {
       if (this.grounded) { this.crouchTimer = P.crouchTime; this.events.emit('crouch', {}); }
       else { this.fastFall = true; this.crouchQueued = true; }
@@ -144,6 +152,11 @@ export class PlayerController {
         }
       } else {
         this.y = 0;
+        // 0.8.0 rollers: over a crest faster than gravity can pull her round it, she leaves the snow for a moment
+        const pull = -this.curvAt(this.s) * this.speed * this.speed;
+        if (pull > P.gravity * 1.08 && this.jumpBuffer <= 0 && this.crouchTimer <= 0) {
+          this.grounded = false; this.vy = 0; this.airTime = 0; this.fromRamp = false; this.tricksThisAir = 0; this.rollerAir = true;
+        }
       }
       if (this.grounded && this.jumpBuffer > 0) {
         this.jumpBuffer = 0;
@@ -154,7 +167,9 @@ export class PlayerController {
       }
     } else {
       this.airTime += dt;
-      this.vy -= (this.fastFall ? P.fastFallGravity : P.gravity) * dt;
+      // the snow falls away under her over a crest, and rises to meet her in a dip (track space is above the snow)
+      // (hops and kickers keep their usual arc, so they clear what they always cleared)
+      this.vy -= ((this.fastFall ? P.fastFallGravity : P.gravity) + (this.rollerAir ? this.curvAt(this.s) * this.speed * this.speed : 0)) * dt;
       this.y += this.vy * dt;
       const floor = ramp ? ObstacleManager.rampHeight(ramp, this.s) : 0;
       if (this.y <= floor && this.vy <= 0) this.land(floor, ramp);
@@ -172,6 +187,7 @@ export class PlayerController {
   }
 
   private launch(vy: number, ramp: boolean): void {
+    this.rollerAir = false;
     this.grounded = false;
     this.vy = vy;
     this.airTime = 0;
@@ -210,7 +226,10 @@ export class PlayerController {
       else { this.trick = null; this.trickProgress = 0; this.events.emit('trickFail', {}); }
     }
     if (this.crouchQueued) { this.crouchQueued = false; this.crouchTimer = CFG.player.crouchTime * 0.7; }
-    this.events.emit('land', { hard });
+    // a skip over a roller's crest lands without a fuss
+    const skip = this.rollerAir && this.airTime < 0.22;
+    this.rollerAir = false;
+    if (!skip) this.events.emit('land', { hard });
   }
 
   private startTrick(): void {

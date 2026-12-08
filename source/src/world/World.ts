@@ -104,6 +104,7 @@ export class World {
     this.powerups = new PowerUpManager(events);
     this.obstacles = new ObstacleManager(this.path, this.difficulty, this.coins, this.powerups);
     this.player = new PlayerController(events, this.obstacles);
+    this.player.curvAt = s => this.path.rollCurv(s);
     this.score = new ScoreSystem(events);
     this.slope.progress = () => this.progress;
 

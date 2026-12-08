@@ -30,7 +30,7 @@ export function botInput(world: World, out: InputFrame, doTricks = true): InputF
   const cell = row.cells[p.lane];
   const settled = Math.abs(p.x - LANE_X[p.lane]) < 0.6;
   if (cell && settled) {
-    if (cell.def.response === 'jump' && p.grounded) {
+    if (cell.def.response === 'jump' && (p.grounded || p.rollerAir)) {
       // hop so that the rider is above the hazard for its whole length
       const need = cell.def.yMax + 0.08;
       const v0 = CFG.player.jumpVelocity, g = CFG.player.gravity;
