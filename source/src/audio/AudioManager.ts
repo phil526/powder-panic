@@ -1,4 +1,5 @@
 import { CHIME_LEVEL, CHIME_RATE, menuChime, menuTick } from './chimes';
+import { RECORDINGS, REC_INFO, recordingBytes } from './recordings';
 
 // Audio manager (from Rush Hour). Every sound in the prototype is synthesised with Web Audio so
 // the build needs no audio files. These are TEMPORARY placeholder sounds; the
@@ -83,6 +84,7 @@ export class AudioManager {
         this.noise = this.makeNoise();
         this.startLoops();
         this.decodeTrack();
+        this.loadRecordings();
       }
       if (this.ctx.state === 'suspended') void this.ctx.resume();
     } catch { this.available = false; }
@@ -144,9 +146,13 @@ export class AudioManager {
       this.trackGain.gain.value = 0;
       this.trackGain.connect(this.muffle ?? this.master);
     }
-    const on = this.musicOn && this.enabled;
-    const level = (active ? TRACK_RUN : TRACK_IDLE) * (this.musicQuiet ? TRACK_QUIET : 1);
-    this.trackGain.gain.setTargetAtTime(on ? level : 0, now, on ? 0.3 : 0.12);
+    // 0.10.0: the menus have their own festive tune; the run theme starts from the top each time she drops in
+    const menu = !active && !!this.menuBuf;
+    this.playMenu(menu && this.musicOn && this.enabled, now);
+    const on = this.musicOn && this.enabled && !menu;
+    const duck = now < this.duckUntil ? 0.12 : 1;
+    const level = (active ? TRACK_RUN : TRACK_IDLE) * (this.musicQuiet ? TRACK_QUIET : 1) * duck * this.runTrim;
+    this.trackGain.gain.setTargetAtTime(on ? level : 0, now, on ? (duck < 1 ? 0.08 : 0.3) : 0.12);
     if (on) {
       this.trackOffAt = 0;
       if (!this.trackSrc && ctx.state === 'running') {
@@ -170,6 +176,123 @@ export class AudioManager {
     }
     return true;
   }
+
+  // ---- 0.10.0 recorded music and effects (Higgsfield; see recordings.ts). Each falls back to the synth below.
+  private recs = new Map<string, { buf: AudioBuffer; gain: number }[]>();
+  private menuBuf: AudioBuffer | null = null;
+  private menuSrc: AudioBufferSourceNode | null = null;
+  private menuGain: GainNode | null = null;
+  private menuOffAt = 0;
+  private menuTrim = 1;
+  private runTrim = 1;
+  private duckUntil = 0;
+  private recLoops = new Map<string, GainNode>();
+  private lastPlayed = new Map<string, number>();
+  /** Recordings decoded so far, by name (for tests). */
+  get recorded(): string[] { return [...this.recs.keys()]; }
+  /** How many recorded effects have been played (for tests). */
+  recPlays = 0;
+
+  private loadRecordings(): void {
+    const ctx = this.ctx; if (!ctx) return;
+    for (const [name, urls] of Object.entries(RECORDINGS)) {
+      if (name === 'music_run') {
+        if (this.trackState !== 'none') continue;
+        this.runTrim = REC_INFO[urls[0].file]?.gain ?? 1;
+        this.trackState = 'decoding';
+        recordingBytes(urls[0].url).then(data => { this.trackState = 'none'; this.setTrack(data, REC_INFO[urls[0].file]?.loop ?? 0); }).catch(() => { this.trackState = 'failed'; });
+        continue;
+      }
+      for (const { url, file } of urls) {
+        const gain = REC_INFO[file]?.gain ?? 1;
+        recordingBytes(url).then(data => new Promise<AudioBuffer>((ok, bad) => {
+          const p = ctx.decodeAudioData(data, ok, bad) as Promise<AudioBuffer> | undefined;
+          p?.catch?.(() => { /* reported through the callback */ });
+        })).then(buf => {
+          if (name === 'music_menu') { this.menuBuf = buf; this.menuTrim = gain; return; }
+          const list = this.recs.get(name) ?? [];
+          list.push({ buf, gain }); this.recs.set(name, list);
+          if (name.startsWith('loop_') && list.length === 1) this.startRecLoop(name, buf, gain);
+        }).catch(() => { /* the synthesised sound stays */ });
+      }
+    }
+  }
+
+  /** Play a recorded effect if there is one: `vol` on top of its level, `rate` for pitch. False = use the synth. */
+  private rec(name: string, vol = 1, rate = 1, when = 0, gap = 0): boolean {
+    const list = this.recs.get(name);
+    const ctx = this.ctx;
+    if (!list || !ctx || !this.master) return false;
+    if (!this.enabled) return true;
+    const now = performance.now();
+    if (gap > 0 && now - (this.lastPlayed.get(name) ?? 0) < gap) return true;
+    this.lastPlayed.set(name, now);
+    const src = ctx.createBufferSource();
+    const take = list[Math.floor(Math.random() * list.length)];
+    src.buffer = take.buf;
+    src.playbackRate.value = rate;
+    const g = ctx.createGain(); g.gain.value = vol * take.gain;
+    src.connect(g); g.connect(this.master);
+    src.start(ctx.currentTime + when);
+    this.recPlays++;
+    return true;
+  }
+
+  /** A music sting over the top: the tune ducks under it for a moment. */
+  private sting(name: string, vol = 1): boolean {
+    const buf = this.recs.get(name)?.[0]?.buf;
+    if (!buf || !this.ctx) return false;
+    if (this.musicOn) this.duckUntil = this.ctx.currentTime + buf.duration * 0.9;
+    return this.rec(name, vol);
+  }
+
+  /** A recorded loop (board on snow, wind, the avalanche's roar): runs silently until its level is set. */
+  private loopGain = new Map<string, number>();
+  private startRecLoop(name: string, buf: AudioBuffer, gain: number): void {
+    this.loopGain.set(name, gain);
+    const ctx = this.ctx; if (!ctx || !this.master) return;
+    const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+    const g = ctx.createGain(); g.gain.value = 0;
+    src.connect(g); g.connect(this.master);
+    src.start(0, Math.random() * buf.duration);
+    this.recLoops.set(name, g);
+  }
+
+  /** Set a recorded loop's level; false if there is none (the synth loop is used instead). */
+  private loopLevel(name: string, level: number, t: number, tc: number): boolean {
+    const g = this.recLoops.get(name);
+    if (!g) return false;
+    g.gain.setTargetAtTime(this.enabled ? level * (this.loopGain.get(name) ?? 1) : 0, t, tc);
+    return true;
+  }
+
+  private playMenu(on: boolean, now: number): void {
+    const ctx = this.ctx, buf = this.menuBuf;
+    if (!ctx || !buf || !this.master) return;
+    if (!this.menuGain) {
+      this.menuGain = ctx.createGain(); this.menuGain.gain.value = 0;
+      this.menuGain.connect(this.muffle ?? this.master);
+    }
+    const duck = now < this.duckUntil ? 0.12 : 1;
+    this.menuGain.gain.setTargetAtTime(on ? TRACK_RUN * 0.85 * this.menuTrim * duck * (this.musicQuiet ? TRACK_QUIET : 1) : 0, now, on ? 0.5 : 0.15);
+    if (on) {
+      this.menuOffAt = 0;
+      if (!this.menuSrc && ctx.state === 'running') {
+        const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+        src.connect(this.menuGain); src.start();
+        this.menuSrc = src;
+      }
+    } else if (this.menuSrc) {
+      if (!this.menuOffAt) this.menuOffAt = now + 1;
+      else if (now > this.menuOffAt) {
+        try { this.menuSrc.stop(); } catch { /* already stopped */ }
+        this.menuSrc.disconnect(); this.menuSrc = null; this.menuOffAt = 0;
+      }
+    }
+  }
+
+  /** True while the menu tune is playing (for tests). */
+  get menuPlaying(): boolean { return !!this.menuSrc; }
 
   /** Silence the loops while the game is paused or the tab is hidden. */
   suspend(): void { if (this.ctx && this.ctx.state === 'running') void this.ctx.suspend(); }
@@ -246,7 +369,8 @@ export class AudioManager {
     this.rumbleLevel = this.enabled ? amount : 0;
     if (!this.ctx || !this.rumble || !this.rumbleFilter) return;
     const t = this.ctx.currentTime;
-    this.rumble.gain.setTargetAtTime(this.enabled ? 0.04 + amount * amount * 1.1 : 0, t, 0.15);
+    const roar = this.loopLevel('loop_roar', 0.03 + amount * amount * 1.25, t, 0.15);
+    this.rumble.gain.setTargetAtTime(this.enabled ? (roar ? 0.25 : 1) * (0.04 + amount * amount * 1.1) : 0, t, 0.15);
     this.rumbleFilter.frequency.setTargetAtTime(110 + amount * 300, t, 0.2);
     // the music sinks under the roar
     if (this.muffle) this.muffle.frequency.setTargetAtTime(amount > 0.35 ? 18000 * Math.pow(0.04, (amount - 0.35) / 0.65) : 18000, t, 0.25);
@@ -272,13 +396,13 @@ export class AudioManager {
   }
 
   /** The snow cracking across the run ahead. */
-  crack(): void { this.hiss(0.08, 0.22, 3200, 1.2, 0, 0, 'highpass'); this.tone(1800, 0.05, 'square', 0.04, 0.02, 600); this.hiss(0.25, 0.12, 900, 0.8, 0.06); }
+  crack(): void { if (this.rec('crack', 1, 0.92 + Math.random() * 0.16, 0, 120)) return; this.hiss(0.08, 0.22, 3200, 1.2, 0, 0, 'highpass'); this.tone(1800, 0.05, 'square', 0.04, 0.02, 600); this.hiss(0.25, 0.12, 900, 0.8, 0.06); }
   /** A slab of the bank breaking away. */
-  slab(): void { this.hiss(0.7, 0.22, 400, 0.7, 0.05, 120, 'lowpass'); this.tone(90, 0.4, 'sine', 0.2, 0.05, 50); }
+  slab(): void { if (this.rec('slab', 1, 0.9 + Math.random() * 0.2, 0, 200)) return; this.hiss(0.7, 0.22, 400, 0.7, 0.05, 120, 'lowpass'); this.tone(90, 0.4, 'sine', 0.2, 0.05, 50); }
   /** A side slide pouring off the bank up ahead. */
-  slide(): void { this.hiss(1.6, 0.3, 500, 0.6, 0, 160, 'lowpass'); this.hiss(1.2, 0.12, 1800, 0.5, 0.2, 700); }
+  slide(): void { if (this.rec('slide', 1, 1, 0, 300)) return; this.hiss(1.6, 0.3, 500, 0.6, 0, 160, 'lowpass'); this.hiss(1.2, 0.12, 1800, 0.5, 0.2, 700); }
   /** A big piece of debris thumping down past her. */
-  debris(): void { this.tone(80, 0.22, 'sine', 0.12, 0, 45); this.hiss(0.2, 0.08, 700, 0.8); }
+  debris(): void { if (this.rec('debris', 0.7, 0.85 + Math.random() * 0.3, 0, 90)) return; this.tone(80, 0.22, 'sine', 0.12, 0, 45); this.hiss(0.2, 0.08, 700, 0.8); }
 
   /** The level of the skid just set (for tests; nothing here can be heard by a test). */
   skidLevel = 0;
@@ -299,9 +423,11 @@ export class AudioManager {
     if (!this.ctx || !this.wind || !this.windFilter || !this.tyre) return;
     const t = this.ctx.currentTime;
     const push = Math.min(1.3, speedT + (rush ? 0.3 : 0));
-    this.wind.gain.setTargetAtTime(active ? 0.05 + push * 0.2 : 0.02, t, 0.2);
+    const wind = this.loopLevel('loop_wind', active ? 0.12 + push * 0.55 : 0.08, t, 0.2);
+    this.wind.gain.setTargetAtTime(wind ? 0 : active ? 0.05 + push * 0.2 : 0.02, t, 0.2);
     this.windFilter.frequency.setTargetAtTime(420 + push * 1100, t, 0.2);
-    this.tyre.gain.setTargetAtTime(active && grounded ? 0.012 + push * 0.035 : 0, t, 0.08);
+    const carve = this.loopLevel('loop_carve', active && grounded ? 0.25 + push * 0.6 : 0, t, 0.06);
+    this.tyre.gain.setTargetAtTime(!carve && active && grounded ? 0.012 + push * 0.035 : 0, t, 0.08);
     this.beat(speedT, active, rush);
   }
 
@@ -401,64 +527,67 @@ export class AudioManager {
   // ---- game events
   /** Coins rise in pitch while a line is being collected. */
   coin(streak: number): void {
+    // a sleigh-bell jingle that climbs while a line is being collected
+    if (this.rec('coin', 0.85, Math.pow(2, Math.min(streak, 12) / 24), 0, 35)) { this.lastCoin = performance.now(); return; }
     const step = Math.min(streak, 12);
     const f = 880 * Math.pow(2, step / 12);
     this.tone(f, 0.09, 'square', 0.05);
     this.tone(f * 1.5, 0.16, 'sine', 0.09, 0.03);
     this.lastCoin = performance.now();
   }
-  jump(ramp: boolean): void { this.tone(ramp ? 260 : 220, 0.2, 'triangle', 0.16, 0, ramp ? 720 : 520); this.hiss(0.12, 0.05, 1800); }
-  land(hard: boolean): void { this.tone(hard ? 110 : 140, 0.14, 'sine', hard ? 0.3 : 0.2, 0, 55); this.hiss(0.1, hard ? 0.14 : 0.08, 700); }
+  jump(ramp: boolean): void { if (this.rec(ramp ? 'jump_ramp' : 'jump', 1, 0.95 + Math.random() * 0.1)) return; this.tone(ramp ? 260 : 220, 0.2, 'triangle', 0.16, 0, ramp ? 720 : 520); this.hiss(0.12, 0.05, 1800); }
+  land(hard: boolean): void { if (this.rec(hard ? 'land_hard' : 'land', 1, 0.92 + Math.random() * 0.16)) return; this.tone(hard ? 110 : 140, 0.14, 'sine', hard ? 0.3 : 0.2, 0, 55); this.hiss(0.1, hard ? 0.14 : 0.08, 700); }
   /** A flip going round: a rising swish. */
-  flip(): void { this.hiss(0.55, 0.16, 600, 1.4, 0, 3200); this.tone(330, 0.5, 'sine', 0.07, 0, 880); }
+  flip(): void { if (this.rec('flip')) return; this.hiss(0.55, 0.16, 600, 1.4, 0, 3200); this.tone(330, 0.5, 'sine', 0.07, 0, 880); }
   /** The logo's entrance: a tyre squeal as RUSH skids in, a thump as HOUR lands, a bright ding. Silent until the first tap or key. */
-  logoSting(): void {
+  logoSting(): void { if (this.rec('logo')) return;
     this.hiss(1.0, 0.2, 260, 0.7, 0, 90, 'lowpass'); this.tone(60, 0.9, 'sine', 0.25, 0.1, 40);
     this.tone(1318, 0.14, 'triangle', 0.08, 0.9); this.tone(1760, 0.3, 'triangle', 0.08, 1.0);
   }
   /** A carve to the next lane: the edge biting the snow. */
-  lane(): void { this.hiss(0.18, 0.1, 3200, 0.9, 0, 1400, 'highpass'); }
+  lane(): void { if (this.rec('lane', 1, 0.9 + Math.random() * 0.2, 0, 60)) return; this.hiss(0.18, 0.1, 3200, 0.9, 0, 1400, 'highpass'); }
   crouch(): void { this.tone(300, 0.1, 'triangle', 0.07, 0, 180); }
-  hit(): void { this.tone(170, 0.28, 'sawtooth', 0.22, 0, 60); this.hiss(0.25, 0.3, 900, 0.5); }
-  crash(): void {
+  hit(): void { if (this.rec('hit', 1, 0.95 + Math.random() * 0.1)) return; this.tone(170, 0.28, 'sawtooth', 0.22, 0, 60); this.hiss(0.25, 0.3, 900, 0.5); }
+  crash(): void { if (this.rec('crash')) { this.sting('sting_over'); return; }
     this.hiss(0.6, 0.4, 1400, 0.4, 0, 200);
     this.tone(200, 0.5, 'sawtooth', 0.22, 0, 45);
     this.tone(1300, 0.08, 'square', 0.06, 0.1); this.tone(900, 0.08, 'square', 0.05, 0.2);
   }
-  trick(points: number): void {
+  trick(points: number): void { if (this.rec('trick', 1, points >= 250 ? 1.12 : points >= 150 ? 1.06 : 1)) return;
     const base = points >= 250 ? 660 : points >= 150 ? 587 : 523;
     this.tone(base, 0.09, 'triangle', 0.14);
     this.tone(base * 1.26, 0.09, 'triangle', 0.14, 0.07);
     this.tone(base * 1.5, 0.18, 'triangle', 0.16, 0.14);
   }
-  trickFail(): void { this.tone(240, 0.22, 'square', 0.08, 0, 120); }
-  nearMiss(): void { this.hiss(0.4, 0.22, 500, 0.7, 0, 2600); this.tone(988, 0.14, 'sine', 0.09, 0.08); }
-  cleanHop(): void { this.tone(784, 0.1, 'sine', 0.1); this.tone(1175, 0.14, 'sine', 0.1, 0.06); }
-  combo(multiplier: number): void {
+  trickFail(): void { if (this.rec('trick_fail')) return; this.tone(240, 0.22, 'square', 0.08, 0, 120); }
+  nearMiss(): void { if (this.rec('near_miss', 1, 0.95 + Math.random() * 0.1, 0, 150)) return; this.hiss(0.4, 0.22, 500, 0.7, 0, 2600); this.tone(988, 0.14, 'sine', 0.09, 0.08); }
+  cleanHop(): void { if (this.rec('bell', 0.8, 1.12)) return; this.tone(784, 0.1, 'sine', 0.1); this.tone(1175, 0.14, 'sine', 0.1, 0.06); }
+  combo(multiplier: number): void { if (this.rec('combo', 1, Math.pow(2, Math.min(multiplier - 1, 6) * 2 / 12))) return;
     const f = 523 * Math.pow(2, (multiplier - 1) * 2 / 12);
     this.tone(f, 0.1, 'square', 0.07); this.tone(f * 1.5, 0.1, 'square', 0.07, 0.08); this.tone(f * 2, 0.22, 'square', 0.08, 0.16);
   }
-  comboLost(): void { this.tone(330, 0.2, 'triangle', 0.08, 0, 165); }
+  comboLost(): void { if (this.rec('combo_lost')) return; this.tone(330, 0.2, 'triangle', 0.08, 0, 165); }
   /** The avalanche surges forward: a deep boom and a roll of thunder. */
-  surge(): void {
+  surge(): void { if (this.rec('surge')) return;
     this.tone(55, 1.2, 'sine', 0.4, 0, 38); this.hiss(1.4, 0.35, 240, 0.7, 0, 90, 'lowpass');
     this.hiss(0.9, 0.18, 700, 0.6, 0.15, 200);
   }
   /** Swallowed by the snow. */
-  buried(): void { this.hiss(1.6, 0.5, 600, 0.5, 0, 80, 'lowpass'); this.tone(70, 1.2, 'sine', 0.35, 0, 30); }
+  buried(): void { if (this.rec('buried')) { this.sting('sting_over'); return; } this.hiss(1.6, 0.5, 600, 0.5, 0, 80, 'lowpass'); this.tone(70, 1.2, 'sine', 0.35, 0, 30); }
   /** A yak in the next lane has something to say. */
-  yak(): void { this.tone(120, 0.55, 'sawtooth', 0.09, 0, 90); this.hiss(0.5, 0.08, 500, 3, 0, 350); }
+  yak(): void { if (this.rec('yak', 1, 0.9 + Math.random() * 0.2, 0, 1500)) return; this.tone(120, 0.55, 'sawtooth', 0.09, 0, 90); this.hiss(0.5, 0.08, 500, 3, 0, 350); }
   /** Fresh powder sprayed up. */
-  powder(): void { this.hiss(0.35, 0.16, 2600, 0.6, 0, 1200, 'highpass'); }
+  powder(): void { if (this.rec('powder', 1, 0.9 + Math.random() * 0.2, 0, 120)) return; this.hiss(0.35, 0.16, 2600, 0.6, 0, 1200, 'highpass'); }
   /** Something large going past the rider's shoulder. */
   whoosh(big: boolean): void {
     const now = performance.now();
     if (now - this.lastWhoosh < 140) return;
     this.lastWhoosh = now;
+    if (this.rec(big ? 'whoosh_big' : 'whoosh', 1, 0.9 + Math.random() * 0.2)) return;
     this.hiss(big ? 0.5 : 0.3, big ? 0.3 : 0.2, big ? 380 : 700, 0.9, 0, big ? 1500 : 2400);
     if (big) this.tone(92, 0.4, 'sine', 0.16, 0, 60);
   }
-  powerup(kind: string): void {
+  powerup(kind: string): void { if (this.rec(kind === 'rush' ? 'powerup_rush' : kind === 'shield' ? 'shield' : 'powerup')) return;
     if (kind === 'rush') {
       this.hiss(0.7, 0.3, 500, 0.8, 0, 4200);
       [392, 523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.16, 'sawtooth', 0.09, i * 0.055));
@@ -471,28 +600,28 @@ export class AudioManager {
       [659, 880, 659, 1319].forEach((f, i) => this.tone(f, 0.12, 'square', 0.07, i * 0.08));
     }
   }
-  powerupEnd(kind: string): void {
+  powerupEnd(kind: string): void { if (this.rec('powerup_end', 0.8, kind === 'rush' ? 0.9 : 1.05)) return;
     if (kind === 'rush') { this.hiss(0.5, 0.18, 3000, 0.8, 0, 400); this.tone(330, 0.35, 'triangle', 0.09, 0, 165); }
     else this.tone(520, 0.18, 'triangle', 0.06, 0, 300);
   }
-  smash(): void {
+  smash(): void { if (this.rec('smash', 1, 0.92 + Math.random() * 0.16)) return;
     this.hiss(0.3, 0.4, 1600, 0.5, 0, 300);
     this.tone(140, 0.2, 'square', 0.16, 0, 60);
     this.tone(1200, 0.08, 'square', 0.05, 0.03);
   }
-  shieldBreak(): void {
+  shieldBreak(): void { if (this.rec('shield_break')) return;
     this.hiss(0.4, 0.3, 4200, 1.5, 0, 900, 'highpass');
     [1568, 1175, 784].forEach((f, i) => this.tone(f, 0.16, 'sine', 0.11, i * 0.06));
   }
   /** Off she goes: the board drops in and the mountain cracks behind her. */
-  dropIn(): void { this.hiss(0.6, 0.2, 1800, 0.6, 0, 600); this.tone(65, 0.8, 'sine', 0.3, 0.15, 40); }
+  dropIn(): void { if (this.rec('drop_in')) return; this.hiss(0.6, 0.2, 1800, 0.6, 0, 600); this.tone(65, 0.8, 'sine', 0.3, 0.15, 40); }
   /** Over the line at base camp: a long fanfare. */
-  finish(): void {
+  finish(): void { if (this.sting('sting_finish')) { this.rec('cheer', 0.8, 1, 0.3); return; }
     [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => { this.tone(f, 0.3, 'triangle', 0.12, i * 0.12); this.tone(f / 2, 0.3, 'sine', 0.06, i * 0.12); });
     this.tone(1568, 0.9, 'triangle', 0.1, 0.9);
   }
   /** Into a new part of the mountain: a rising fanfare. */
-  arrive(): void { [392, 523, 659, 784, 1047].forEach((f, i) => { this.tone(f, 0.2, 'triangle', 0.11, i * 0.09); this.tone(f * 2, 0.16, 'sine', 0.04, i * 0.09); }); }
+  arrive(): void { if (this.sting('arrive')) return; [392, 523, 659, 784, 1047].forEach((f, i) => { this.tone(f, 0.2, 'triangle', 0.11, i * 0.09); this.tone(f * 2, 0.16, 'sine', 0.04, i * 0.09); }); }
   click(): void { this.chime(); }
-  newBest(): void { [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.22, 'triangle', 0.13, i * 0.11)); }
+  newBest(): void { if (this.sting('new_best')) return; [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.22, 'triangle', 0.13, i * 0.11)); }
 }
