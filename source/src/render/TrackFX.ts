@@ -3,6 +3,7 @@
 // lands. Positions are kept in the world, so the line stays put as the camera moves on.
 
 import * as THREE from 'three';
+import { atmos } from './Atmos';
 import { clamp } from '../core/rng';
 import type { World } from '../world/World';
 
@@ -42,12 +43,12 @@ export class TrackFX {
     for (let i = 0; i < MAX - 1; i++) for (let k = 0; k < 3; k++) { const a = i * 4 + k; idx.push(a, a + 4, a + 1, a + 1, a + 4, a + 5); }
     g.setIndex(idx);
     g.setDrawRange(0, 0);
-    this.mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+    this.mesh = new THREE.Mesh(g, atmos(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), 'plain'));
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 2;
     this.group.add(this.mesh);
     const ct = craterTexture();
-    const cm = new THREE.MeshBasicMaterial({ map: ct, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    const cm = atmos(new THREE.MeshBasicMaterial({ map: ct, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), 'plain');
     const cg = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
     for (let i = 0; i < CRATERS; i++) { const m = new THREE.Mesh(cg, cm); m.visible = false; m.renderOrder = 2; this.group.add(m); this.craters.push(m); }
   }

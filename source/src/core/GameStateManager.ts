@@ -14,6 +14,7 @@ import { LaneFX } from '../render/LaneFX';
 import { WaveFX } from '../render/WaveFX';
 import { TrackFX } from '../render/TrackFX';
 import { Effects } from '../render/Effects';
+import { ATMOS } from '../render/Atmos';
 import { EntityViews } from '../render/EntityViews';
 import { Renderer } from '../render/Renderer';
 import { SlopeView } from '../render/SlopeView';
@@ -52,6 +53,7 @@ const TAGLINES: Record<ZoneId, string> = {
 const pose: Pose = { x: 0, y: 0, z: 0, heading: 0 };
 const MAX_STEP = 1 / 60 + 1e-4;
 const mouth = new THREE.Vector3();
+const onScreen = new THREE.Vector3();
 
 /** What Pema shouts (0.2.0). */
 const SHOUTS = {
@@ -78,6 +80,12 @@ export class GameStateManager {
   private boarder!: BoarderView;
   private avalanche!: AvalancheView;
   private effects = new Effects();
+  private whiteout: HTMLDivElement;
+  private whiteK = 0;
+  private plumeAcc = 0;
+  private skimAcc = 0;
+  private lensAcc = 0;
+  private blur = 0;
   private chase!: ChaseFX;
   private lanes!: LaneFX;
   private wave!: WaveFX;
@@ -111,6 +119,11 @@ export class GameStateManager {
     const canvas = document.createElement('canvas');
     canvas.className = 'game';
     host.appendChild(canvas);
+    // 0.7.0: powder from the avalanche whiting out the edges of the picture when it is right on her
+    this.whiteout = document.createElement('div');
+    this.whiteout.className = 'pp-whiteout';
+    this.whiteout.style.cssText = 'position:absolute;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse 75% 70% at 50% 48%, rgba(238,244,255,0) 48%, rgba(238,244,255,0.55) 76%, rgba(244,248,255,0.95) 100%)';
+    host.appendChild(this.whiteout);
 
     this.save.load();
     this.renderer = new Renderer(canvas);
@@ -275,6 +288,7 @@ export class GameStateManager {
     this.audio.musicOn = s.music;
     this.audio.musicQuiet = s.musicQuiet;
     this.camera.tremble = s.speedFx;
+    this.renderer.post.enabled = s.speedFx;
     this.input.vibrate = s.vibration !== false;
     this.ui.setSpeedFx(s.speedFx);
     this.input.bindings = s.bindings;
@@ -334,6 +348,12 @@ export class GameStateManager {
       // a fan of snow off the edge as she carves across
       const p = w.player; at(p.s, p.x - e.dir * 0.4, 0.1);
       fx.snow(pose.x, pose.y, pose.z, 12, 2.6, 2.4, 0.55);
+      // 0.7.0: and a plume off the edge, thrown out to the outside of the carve, lit by the sun
+      const fX = Math.sin(pose.heading), fZ = -Math.cos(pose.heading), rX = Math.cos(pose.heading), rZ = Math.sin(pose.heading);
+      for (let i = 0; i < 28; i++) {
+        const out = -e.dir * (3 + Math.random() * 4), on = p.speed * (0.45 + Math.random() * 0.35);
+        fx.plume(pose.x, pose.y + 0.05, pose.z, fX * on + rX * out, 1.2 + Math.random() * 2.2, fZ * on + rZ * out, 0.5 + Math.random() * 0.4);
+      }
     });
     ev.on('crouch', () => { a.crouch(); this.ui.noteAction('crouch'); });
     ev.on('hit', e => {
@@ -351,7 +371,18 @@ export class GameStateManager {
     });
     ev.on('trick', e => { a.trick(e.points); const p = w.player; at(p.s, p.x, p.y + 1); fx.stars3(pose.x, pose.y, pose.z, 6, 2.8); });
     ev.on('trickFail', () => { a.trickFail(); this.ui.popup('Trick missed', 'bad'); });
-    ev.on('nearMiss', () => { a.nearMiss(); this.boarder.cue('flinch'); });
+    ev.on('nearMiss', () => {
+      a.nearMiss(); this.boarder.cue('flinch');
+      // 0.7.0: the rush of it: the camera is shoved away from what she just missed, a puff of snow off it, a whoosh
+      const p = w.player;
+      let near = null as null | { x: number; s: number }, best = 6;
+      for (const o of w.obstacles.active) { const d = Math.abs(o.s - p.s); if (d < best && o.def.id !== 'slide') { best = d; near = o; } }
+      const side = near ? (near.x >= p.x ? 1 : -1) : (Math.random() < 0.5 ? -1 : 1);
+      this.camera.nudge(-side, 5);
+      a.whoosh(true);
+      at(p.s + 0.6, p.x + side * 0.9, 0.4);
+      fx.snow(pose.x, pose.y, pose.z, 16, 3.2, 2.6, 0.6);
+    });
     ev.on('cleanHop', () => a.cleanHop());
     ev.on('combo', e => { if (e.multiplier > 1) { a.combo(e.multiplier); this.boarder.cue('cheer'); } });
     ev.on('comboLost', () => a.comboLost());
@@ -364,6 +395,7 @@ export class GameStateManager {
     ev.on('powerup', e => {
       a.powerup(e.kind); buzz(40);
       this.camera.jolt(e.kind === 'rush' ? 0.3 : 0.12);
+      if (e.kind === 'rush') this.camera.kick(10);
       const p = w.player; at(p.s, p.x, p.y + 1);
       fx.stars3(pose.x, pose.y, pose.z, 12, 3.4, POWERUPS[e.kind as PowerUpId].colour);
     });
@@ -384,6 +416,7 @@ export class GameStateManager {
     ev.on('heart', () => { a.cleanHop(); this.ui.popup('New stretch: +1 heart', 'good'); });
     ev.on('surge', () => {
       a.surge(); this.camera.jolt(0.25); buzz(120); pad.rumble(1, 0.7, 700);
+      this.camera.kick(6);
       // swing round to see it break over the ridge behind her (not more than once every 12 s), she glances back
       if (this.state === 'playing' && w.player.alive && this.clock - this.lastLookBack > 12) {
         this.lastLookBack = this.clock;
@@ -457,6 +490,7 @@ export class GameStateManager {
         fx.drift(pose.x, pose.y, pose.z, fwdX * v, 0.3, fwdZ * v, 2 + Math.random(), 1);
       }
     }
+    this.avalancheLook(real, close, running);
     // the far end of the mountain mists over as the snow cloud catches up
     const fog = this.renderer.scene.fog as THREE.Fog | null;
     if (fog) { fog.near = CFG.fog.near - this.fear * 70; fog.far = CFG.fog.far - this.fear * 250; }
@@ -512,6 +546,79 @@ export class GameStateManager {
     mouth.project(this.renderer.camera);
     const W = this.host.clientWidth, H = this.host.clientHeight;
     this.ui.placeShout(mouth.z < 1 ? (mouth.x + 1) / 2 * W + 14 : null, (1 - mouth.y) / 2 * H - 6);
+  }
+
+  /**
+   * 0.7.0 speed: the plume of powder off the board (bigger the faster she goes, thrown to the outside of a carve)
+   * and loose snow skimming over the surface in streams that slide past under her.
+   */
+  private speedFeel(real: number, fwdX: number, fwdZ: number, turbo: boolean): void {
+    const w = this.world, p = w.player, fx = this.effects;
+    const rX = -fwdZ, rZ = fwdX;
+    const t = clamp((p.speed - 8) / (CFG.speed.max - 8), 0, 1);
+    this.plumeAcc += real * (6 + t * 40 + Math.abs(p.vx) * 14 + (turbo ? 25 : 0));
+    while (this.plumeAcc >= 1) {
+      this.plumeAcc -= 1;
+      const side = Math.abs(p.vx) > 0.4 ? -Math.sign(p.vx) : Math.random() < 0.5 ? -1 : 1;
+      w.path.pose(p.s - 0.7, p.x + side * 0.3, 0.06, pose);
+      // thrown out sideways and low, falling back behind her into a tail (never over her)
+      const out = side * (1.4 + Math.random() * 1.8 + Math.abs(p.vx) * 0.9), on = p.speed * (0.5 + Math.random() * 0.25);
+      fx.plume(pose.x, pose.y, pose.z, fwdX * on + rX * out, 0.5 + t * 1.1 + Math.random() * 0.7, fwdZ * on + rZ * out, 0.4 + t * 0.3);
+    }
+    this.skimAcc += real * (14 + t * 46);
+    while (this.skimAcc >= 1) {
+      this.skimAcc -= 1;
+      const k = Math.floor(Math.random() * 4), ahead = 3 + Math.random() * 22, s = p.s + ahead;
+      // four wandering streams across the run
+      const x = Math.sin(s * 0.045 + k * 1.9) * 4.5 + (k - 1.5) * 1.6 + (Math.random() - 0.5) * 0.7;
+      w.path.pose(s, x, 0.07, pose);
+      const v = p.speed * 0.22, wind = 1.2;
+      fx.skim(pose.x, pose.y, pose.z, fwdX * v + rX * wind, fwdZ * v + rZ * wind, 1 + Math.random() * 0.6);
+    }
+  }
+
+  /**
+   * 0.7.0 avalanche: its shadow spreading ahead of it, the air blast bending the scenery, powder overtaking the
+   * camera and whiting out the edges of the picture, and the edge blur in Rush and surges.
+   */
+  private avalancheLook(real: number, close: number, running: boolean): void {
+    const w = this.world, p = w.player, fx = this.effects, av = w.avalanche;
+    const live = running || this.state === 'menu' || (this.state === 'gameover' && w.mode === 'run');
+    w.path.pose(av.s, 0, 0, pose);
+    ATMOS.uAvPos.value.set(pose.x, pose.y, pose.z);
+    ATMOS.uAvFwd.value.set(Math.sin(pose.heading), 0, -Math.cos(pose.heading));
+    // it reaches her at about the gap where the screen edges start to fill with snow (CFG.avalanche.warn)
+    ATMOS.uAvReach.value = 4 + close * 34 + av.surging * 10;
+    ATMOS.uAvDark.value = damp(ATMOS.uAvDark.value, live && w.mode !== 'attract' || this.state === 'menu' ? (this.state === 'menu' ? 0.3 : clamp(0.15 + close * 0.7, 0, 0.85)) : 0, 2, real);
+    ATMOS.uBlast.value = damp(ATMOS.uBlast.value, live ? clamp(0.35 + close * 0.65 + av.surging * 0.5, 0, 1) : 0, 3, real);
+    ATMOS.uTime.value = this.clock;
+    ATMOS.uGlint.value = this.renderer.quality === 'low' ? 0 : 1;
+
+    // powder overtaking her: when it is close, fine snow blows past the camera into the picture
+    const cam = this.renderer.camera.position;
+    if (running && close > 0.5) {
+      this.lensAcc += real * (close - 0.5) * (close - 0.5) * 240;
+      while (this.lensAcc >= 1) {
+        this.lensAcc -= 1;
+        w.path.pose(this.camera.chaseS - 1.5 - Math.random() * 2, p.x * 0.6 + (Math.random() < 0.5 ? -1 : 1) * (1.2 + Math.random() * 3), 0, pose);
+        const y = cam.y - 1.2 + Math.random() * 2.6;
+        const fwdX = Math.sin(pose.heading), fwdZ = -Math.cos(pose.heading), v = p.speed + 4 + Math.random() * 5;
+        fx.drift(pose.x, y, pose.z, fwdX * v, 0.2, fwdZ * v, 1.3 + Math.random() * 0.6, 0.7);
+      }
+    }
+    const white = running ? clamp((close - 0.62) / 0.38, 0, 1) : 0;
+    this.whiteK = damp(this.whiteK, white * (0.75 + Math.sin(this.clock * 7.3) * 0.12 + Math.sin(this.clock * 3.1) * 0.13) + av.surging * 0.25 * (running ? 1 : 0), 4, real);
+    this.whiteout.style.opacity = this.whiteK.toFixed(3);
+
+    // edge blur: Rush and surges (Settings > Speed effects turns it off)
+    const rush = w.powerups.has('rush') && p.alive && this.state === 'playing';
+    this.blur = damp(this.blur, (rush ? 0.85 : 0) + (running ? av.surging * 0.9 : 0), 5, real);
+    this.renderer.post.amount = this.blur;
+    if (this.blur > 0.02) {
+      w.path.pose(p.s, p.x, 0.9, pose);
+      onScreen.set(pose.x, pose.y, pose.z).project(this.renderer.camera);
+      this.renderer.post.centre.set(clamp((onScreen.x + 1) / 2, 0.2, 0.8), clamp((onScreen.y + 1) / 2, 0.2, 0.8));
+    }
   }
 
   /**
@@ -571,6 +678,7 @@ export class GameStateManager {
         }
       }
       if (turbo && Math.random() < 0.5) { w.path.pose(p.s - 0.8, p.x, 0.5, pose); this.effects.stars3(pose.x, pose.y, pose.z, 1, 1.2, 0xffb24a); }
+      if (riding) this.speedFeel(real, fwdX, fwdZ, turbo);
       // the avalanche: heavier snow in the air, the roar, a shake when it is right behind
       const close = w.mode === 'run' ? clamp(1 - w.gap / (CFG.avalanche.rest * 1.4), 0, 1) : this.state === 'menu' ? 0.35 : 0;
       this.effects.snowfall = 0.3 + close * 0.7;

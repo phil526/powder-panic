@@ -6,6 +6,7 @@
 // for an obstacle she has to deal with.
 
 import * as THREE from 'three';
+import { atmos } from './Atmos';
 import { CFG } from '../core/config';
 import { Rng, clamp } from '../core/rng';
 import type { World } from '../world/World';
@@ -74,8 +75,8 @@ export class ChaseFX {
   private slabs: Slab[] = [];
   private crackTex: THREE.Texture;
   private slabGeo = new THREE.BoxGeometry(3.6, 0.55, 2.6).translate(0, -0.27, 0);
-  private slabMat = new THREE.MeshLambertMaterial({ color: 0xf1f5ff });
-  private slabModelMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  private slabMat = atmos(new THREE.MeshLambertMaterial({ color: 0xf1f5ff }), 'plain');
+  private slabModelMat = atmos(new THREE.MeshLambertMaterial({ vertexColors: true }), 'plain');
   private nextDebris = 2;
   private nextCrack = 4;
   private generation = -1;

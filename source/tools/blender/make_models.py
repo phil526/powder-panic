@@ -1279,11 +1279,35 @@ def make_range():
     return o
 
 
+BAMBOO = mat('Bamboo', 0xd9b45f, 0.7)
+BAMBOO_KNOT = mat('BambooKnot', 0x9c7a35, 0.7)
+
+
+def make_wand(name, cloth):
+    """0.7.0, Everest route wand: a bamboo cane with a little pennant at the top, every 5 m along both edges of
+    the run so the speed shows in how fast they flick past. 1.7 m."""
+    parts = [cyl(0.018, 1.75, (0, 0, 0.8), BAMBOO, verts=6)]
+    for z in (0.35, 0.8, 1.25):
+        parts.append(cyl(0.024, 0.03, (0, 0, z), BAMBOO_KNOT, verts=6))
+    # the pennant: a tapered strip of cloth that ripples out sideways in the wind
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=8, y_subdivisions=2, size=1, location=(0, 0, 0))
+    o = active()
+    for v in o.data.vertices:
+        u = v.co.x + 0.5                     # 0 at the cane, 1 at the tip
+        w = (v.co.y) * 0.24 * (1 - 0.75 * u)  # the pennant narrows to its tip
+        v.co = Vector((0.02 + u * 0.42, math.sin(u * math.pi * 1.6) * 0.035 * u, 1.56 + w - u * 0.05))
+    sol = o.modifiers.new('T', 'SOLIDIFY'); sol.thickness = 0.012
+    parts.append(finish(o, cloth, smooth=True))
+    parts.append(ball(0.15, (0, 0, 0.04), SNOW, scale=(1, 1, 0.35), sub=1))
+    return join(name, parts)
+
+
 def world_models():
     return [make_marker_pole(), make_gate('PP_Mark_GateRed', GATE_RED), make_gate('PP_Mark_GateBlue', GATE_BLUE), make_fence(),
             make_banner(), cloud('PP_Cloud_A', 370), cloud('PP_Cloud_B', 371, 18), cloud('PP_Cloud_C', 372, 14),
             wide_cloud('PP_Cloud_WideA', 380), wide_cloud('PP_Cloud_WideB', 381),
-            make_slide_heap(), make_slab(), make_chunk(), make_range()]
+            make_slide_heap(), make_slab(), make_chunk(), make_range(),
+            make_wand('PP_Mark_WandRed', RED), make_wand('PP_Mark_WandYellow', YELLOW)]
 
 
 def main():

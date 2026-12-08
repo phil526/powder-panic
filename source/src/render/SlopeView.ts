@@ -10,6 +10,7 @@ import { Rng } from '../core/rng';
 import { localPoint, type Chunk } from '../world/SlopePath';
 import type { World } from '../world/World';
 import type { Assets } from './assets';
+import { atmos } from './Atmos';
 import type { Materials, Surface } from './Renderer';
 
 const ROW = 2.5;                // metres between rows of vertices along the run
@@ -91,11 +92,15 @@ interface Built { index: number; meshes: THREE.Mesh[]; s0: number; decor: THREE.
 class Merger {
   pos: number[] = []; nor: number[] = []; col: number[] = []; idx: number[] = [];
   private v = new THREE.Vector3(); private n3 = new THREE.Matrix3();
-  add(geo: THREE.BufferGeometry, m: THREE.Matrix4, tint = 1): void {
+  bend: number[] = [];
+  /** `flex` (0.7.0): how much it bends in the wind and the avalanche's air blast, per metre of its height. */
+  add(geo: THREE.BufferGeometry, m: THREE.Matrix4, tint = 1, flex = 0): void {
     const p = geo.getAttribute('position'), n = geo.getAttribute('normal'), c = geo.getAttribute('color'), index = geo.getIndex();
     this.n3.getNormalMatrix(m);
     const base = this.pos.length / 3;
+    const tall = flex * Math.hypot(m.elements[4], m.elements[5], m.elements[6]);
     for (let i = 0; i < p.count; i++) {
+      this.bend.push(Math.max(0, p.getY(i)) * tall);
       this.v.fromBufferAttribute(p, i).applyMatrix4(m); this.pos.push(this.v.x, this.v.y, this.v.z);
       this.v.fromBufferAttribute(n, i).applyMatrix3(this.n3).normalize(); this.nor.push(this.v.x, this.v.y, this.v.z);
       this.col.push(c.getX(i) * tint, c.getY(i) * tint, c.getZ(i) * tint);
@@ -108,6 +113,7 @@ class Merger {
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('bend', new THREE.Float32BufferAttribute(this.bend, 1));
     g.setIndex(this.idx);
     g.computeBoundingSphere();
     return g;
@@ -216,6 +222,11 @@ const GATE_GEO = {
 };
 const FENCE_POST = paint(new THREE.CylinderGeometry(0.05, 0.05, 1.15, 5).translate(0, 0.45, 0), () => 0x5a4a3a);
 const IDENTITY = new THREE.Matrix4();
+/** 0.7.0: what bends in the wind and the avalanche's air blast, and how much (per metre of height). */
+const FLEX: Record<string, number> = {
+  PP_Decor_PineTall: 0.2, PP_Decor_Pine: 0.22, PP_Obstacle_Pine: 0.22, PP_Decor_FlagLine: 0.5, PP_Decor_Tents: 0.7,
+  PP_Decor_HighCamp: 0.6, PP_Decor_Tent: 0.7,
+};
 /**
  * A copy of a Blender piece laid along the run (0.6.0): its -Z (down the run) becomes distance down the run from
  * `s`, its X the distance across from `x`, its Y the height over the snow there. `stretch` shortens it.
@@ -269,7 +280,8 @@ export class SlopeView {
 
   constructor(private mats: Materials, private assets: Assets) {
     const t = laneTextures();
-    this.laneMat = new THREE.MeshLambertMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.6, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.laneMat = atmos(new THREE.MeshLambertMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.6, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), 'plain');
+    atmos(this.fenceMat, 'plain');
   }
 
   sync(world: World): void {
@@ -457,7 +469,7 @@ export class SlopeView {
       q.setFromAxisAngle(up, -head + turn);
       sc.setScalar(scale);
       m.compose(v, q, sc);
-      merge.add(geo, m, tint);
+      merge.add(geo, m, tint, FLEX[name] ?? 0);
     };
     /** Somewhere on a bank: `near` and `far` are metres out from the edge of the run. */
     const onBank = (name: string, near: number, far: number, sMin: number, sMax: number, turn = true) => {
@@ -490,11 +502,11 @@ export class SlopeView {
     // ---- 0.3.0: marker poles down both edges of the run every 10 m, fence posts, and a pair of race gates
     // (red on the left, blue on the right) every 40 m
     if (!late) {
-      const kit = (geo: THREE.BufferGeometry, s: number, x: number) => {
+      const kit = (geo: THREE.BufferGeometry, s: number, x: number, flex = 0.6, turn = 0) => {
         const head = poseIn(ch, s, x, snowHeight(s, x) - 0.12, v);
-        q.setFromAxisAngle(up, -head); sc.setScalar(1);
+        q.setFromAxisAngle(up, -head + turn); sc.setScalar(1);
         m.compose(v, q, sc);
-        merge.add(geo, m);
+        merge.add(geo, m, 1, flex);
       };
       const pole = this.assets.part('PP_Mark_Pole') ?? POLE_GEO;
       const gates = { red: this.assets.part('PP_Mark_GateRed') ?? GATE_GEO.red, blue: this.assets.part('PP_Mark_GateBlue') ?? GATE_GEO.blue };
@@ -504,6 +516,11 @@ export class SlopeView {
           if (gate) kit(side < 0 ? gates.red : gates.blue, s, side * (S.piste - 0.35));
           else kit(pole, s, side * (S.piste - 0.9));
         }
+      }
+      // 0.7.0: bamboo wands with pennants half way between the poles, so something flicks past every 5 m
+      const wands = [this.assets.part('PP_Mark_WandRed'), this.assets.part('PP_Mark_WandYellow')];
+      if (wands[0] && wands[1]) for (let s = ch.s0 + 10, i = 0; s < ch.s0 + L; s += 10, i++) {
+        for (const side of [-1, 1]) kit(wands[(i + (side > 0 ? 1 : 0)) % 2]!, s, side * (S.piste - 0.55), 1.2, side > 0 ? Math.PI : 0);
       }
       const fence = this.assets.part('PP_Mark_Fence');
       for (let s = ch.s0 + 1; s < ch.s0 + L - 1; s += 9) for (const side of [-1, 1]) {

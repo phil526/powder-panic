@@ -9,6 +9,8 @@ const FLAKES = 260;
 const SPRAY = 320;
 const STARS = 90;
 const DRIFT = 220;
+const PLUME = 260;
+const SKIM = 200;
 
 function dotTexture(): THREE.Texture {
   const c = document.createElement('canvas'); c.width = c.height = 32;
@@ -86,6 +88,10 @@ export class Effects {
   private stars: Pool;
   /** Spindrift (0.2.0): soft clouds of powder blown down the mountain ahead of the avalanche, and her breath. */
   private drifts: Pool;
+  /** 0.7.0: the plume of powder thrown off the board's edge, lit by the sun. */
+  private plumes: Pool;
+  /** 0.7.0: loose snow skimming over the surface. */
+  private skims: Pool;
   private c = new THREE.Color();
   enabled = true;
   /** 0..1: how hard it is snowing (heavier as the avalanche closes in). */
@@ -106,6 +112,33 @@ export class Effects {
     this.group.add(this.stars.points);
     this.drifts = new Pool(DRIFT, new THREE.PointsMaterial({ map: dot, size: 1.5, vertexColors: true, transparent: true, depthWrite: false, opacity: 0.6 }), 0.4, 0.25, true);
     this.group.add(this.drifts.points);
+    this.plumes = new Pool(PLUME, new THREE.PointsMaterial({ map: dot, size: 0.3, vertexColors: true, transparent: true, depthWrite: false, opacity: 0.6 }), 7, 1.6, true);
+    this.group.add(this.plumes.points);
+    this.skims = new Pool(SKIM, new THREE.PointsMaterial({ map: dot, size: 0.55, vertexColors: true, transparent: true, depthWrite: false, opacity: 0.4 }), 0, 0.3, true);
+    this.group.add(this.skims.points);
+  }
+
+  /** Set the velocity of the particle a pool emitted last. */
+  private aim(pool: Pool, n: number, vx: number, vy: number, vz: number): void {
+    const i = (pool.next + n - 1) % n;
+    pool.vel[i * 3] = vx; pool.vel[i * 3 + 1] = vy; pool.vel[i * 3 + 2] = vz;
+  }
+
+  /** A grain of the board's plume (0.7.0), thrown with velocity (`vx`, `vy`, `vz`): warm white where the sun catches it. */
+  plume(x: number, y: number, z: number, vx: number, vy: number, vz: number, life = 0.7): void {
+    if (!this.enabled) return;
+    const k = 0.9 + this.rng.next() * 0.1;
+    this.c.setRGB(k, k * 0.96, k * 0.88);
+    this.plumes.emit(this.rng, x, y, z, this.c, 1, 0, 0, life);
+    this.aim(this.plumes, PLUME, vx, vy, vz);
+  }
+
+  /** Loose snow skimming over the surface (0.7.0). */
+  skim(x: number, y: number, z: number, vx: number, vz: number, life = 1.2): void {
+    if (!this.enabled) return;
+    this.c.setRGB(0.96, 0.97, 1);
+    this.skims.emit(this.rng, x, y, z, this.c, 1, 0, 0, life);
+    this.aim(this.skims, SKIM, vx, (this.rng.next() - 0.3) * 0.25, vz);
   }
 
   /** A soft cloud of blown powder moving with velocity (`vx`, `vy`, `vz`), fading as it goes. */
@@ -162,5 +195,7 @@ export class Effects {
     this.spray.update(dt, false);
     this.stars.update(dt, true);
     this.drifts.update(dt, true);
+    this.plumes.update(dt, true);
+    this.skims.update(dt, true);
   }
 }
